@@ -1,0 +1,32 @@
+[package]
+name = "duetport-spike"
+version = "0.0.0"
+description = "Duetport spike"
+publish = false
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "duetport-spike"
+path = "src/main.rs"
+
+[dependencies]
+tao.workspace = true
+wry = { workspace = true, features = ["devtools"] }
+webview2-com.workspace = true
+windows-core.workspace = true
+tray-icon.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Foundation",
+    "Media",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+]

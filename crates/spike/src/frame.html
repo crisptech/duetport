@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #16181d; color: #e6e6e6;
+    font: 12px "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; }
+  .bar { display: flex; align-items: center; gap: 6px; padding: 0 8px; height: 100%; }
+  button { background: #262a33; color: inherit; border: 1px solid #343a46; border-radius: 6px;
+    padding: 4px 9px; font: inherit; cursor: pointer; }
+  button:hover { background: #313643; }
+  button.on { background: #3a5bd9; border-color: #3a5bd9; }
+  button.warn { background: #8a2d2d; border-color: #8a2d2d; }
+  .sep { width: 1px; height: 20px; background: #343a46; margin: 0 4px; }
+  .status { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+  .status span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #aab; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <button id="show-ytm" data-cmd="show" data-svc="ytm">YouTube Music</button>
+  <button id="show-spotify" data-cmd="show" data-svc="spotify">Spotify</button>
+  <div class="sep"></div>
+  <button id="mute-ytm" data-cmd="mute" data-svc="ytm">Mute YTM</button>
+  <button id="mute-spotify" data-cmd="mute" data-svc="spotify">Mute Spotify</button>
+  <div class="sep"></div>
+  <button data-cmd="hideviews">Hide both views</button>
+  <button data-cmd="minimize">Minimise</button>
+  <button data-cmd="totray">Hide to tray</button>
+  <div class="sep"></div>
+  <button data-cmd="probe">DRM probe</button>
+  <button data-cmd="snapshot">Snapshot</button>
+  <button data-cmd="mark">Mark</button>
+  <div class="status"><span id="st-ytm">YTM: -</span><span id="st-spotify">Spotify: -</span></div>
+</div>
+<script>
+  document.querySelectorAll('button[data-cmd]').forEach((b) => {
+    b.addEventListener('click', () => {
+      window.ipc.postMessage(JSON.stringify({ cmd: b.dataset.cmd, svc: b.dataset.svc || null }));
+    });
+  });
+  window.dpUpdate = (s) => {
+    for (const svc of ['ytm', 'spotify']) {
+      document.getElementById('show-' + svc).classList.toggle('on', s.shown === svc);
+      const m = document.getElementById('mute-' + svc);
+      m.classList.toggle('warn', !!s.muted[svc]);
+      m.textContent = (s.muted[svc] ? 'Unmute ' : 'Mute ') + (svc === 'ytm' ? 'YTM' : 'Spotify');
+      document.getElementById('st-' + svc).textContent = s.lines[svc];
+    }
+  };
+</script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+# Rust build output
+target/
+
+# Local WebView2 profile used by dev and spike builds (sign-ins, cookies, cache)
+.webview-profile/
+
+# Logs
+*.log
+logs/
+
+# Secrets
+.env*
+!.env.example
+*.key
+*.pem
+*.pfx
+
+# Installer output
+dist/
+
+# Editor / OS junk
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local scratch
+scratch/
