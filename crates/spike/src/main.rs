@@ -210,11 +210,24 @@ impl App {
         }
     }
 
+    /// wry only forwards parent-window moves to WebView2 for top-level views, not child
+    /// views. Without this, WebView2's composition window stays at its old screen position
+    /// and the page renders offset by the window's distance from the screen corner.
+    fn notify_moved(&self) {
+        unsafe {
+            let _ = self.frame.controller().NotifyParentWindowPositionChanged();
+            for v in &self.views {
+                let _ = v.controller().NotifyParentWindowPositionChanged();
+            }
+        }
+    }
+
     fn show(&mut self, s: Option<Svc>) {
         self.shown = s;
         for svc in Svc::ALL {
             let _ = self.view(svc).set_visible(Some(svc) == s);
         }
+        self.notify_moved();
         log(format!(
             "VIEW shown={} (ytm={} spotify={})",
             s.map(Svc::key).unwrap_or("none"),
@@ -617,8 +630,10 @@ fn main() -> wry::Result<()> {
                         log("WINDOW minimised");
                     }
                     app.layout();
+                    app.notify_moved();
                 }
                 WindowEvent::ScaleFactorChanged { .. } => app.layout(),
+                WindowEvent::Moved(_) => app.notify_moved(),
                 WindowEvent::Focused(f) => log(format!("WINDOW focused={f}")),
                 _ => {}
             },
