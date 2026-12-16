@@ -133,6 +133,37 @@
     };
   }
 
+  // Which key system actually gets used for playback (not just probed).
+  if (window.MediaKeySystemAccess) {
+    const origCreate = MediaKeySystemAccess.prototype.createMediaKeys;
+    MediaKeySystemAccess.prototype.createMediaKeys = function () {
+      const ks = this.keySystem;
+      const p = origCreate.apply(this, arguments);
+      p.then(() => post('drmUse', { step: 'createMediaKeys', keySystem: ks, ok: true }),
+        (e) => post('drmUse', { step: 'createMediaKeys', keySystem: ks, ok: false, error: String((e && e.message) || e) }));
+      return p;
+    };
+  }
+  const origSetKeys = HMP.setMediaKeys;
+  if (origSetKeys) {
+    HMP.setMediaKeys = function (mk) {
+      watch(this);
+      const p = origSetKeys.apply(this, arguments);
+      p.then(() => post('drmUse', { step: 'setMediaKeys', tag: this.tagName, attached: !!mk }),
+        (e) => post('drmUse', { step: 'setMediaKeys', ok: false, error: String((e && e.message) || e) }));
+      return p;
+    };
+  }
+  if (window.MediaKeySession) {
+    const origGen = MediaKeySession.prototype.generateRequest;
+    MediaKeySession.prototype.generateRequest = function (initDataType) {
+      const p = origGen.apply(this, arguments);
+      p.then(() => post('drmUse', { step: 'licenseRequest', initDataType, ok: true }),
+        (e) => post('drmUse', { step: 'licenseRequest', initDataType, ok: false, error: String((e && e.message) || e) }));
+      return p;
+    };
+  }
+
   const probeDrm = async () => {
     const systems = ['com.widevine.alpha', 'com.microsoft.playready', 'com.microsoft.playready.recommendation', 'org.w3.clearkey'];
     const cfg = [{
@@ -182,6 +213,14 @@
     }
     return h;
   };
+  // Signed-in probe: read-only, logged a few times after load for the restart check.
+  const account = () => (CFG.svc === 'ytm'
+    ? { signInButton: !!document.querySelector('a.sign-in-link, a[href*="ServiceLogin"]'),
+        avatar: !!document.querySelector('ytmusic-settings-button img, ytmusic-settings-button yt-img-shadow') }
+    : { loginButton: !!document.querySelector('[data-testid="login-button"]'),
+        userWidget: !!document.querySelector('[data-testid="user-widget-link"]') });
+  for (const ms of [5000, 15000]) setTimeout(() => post('account', account()), ms);
+
   setInterval(() => {
     const j = JSON.stringify(adHints());
     if (j !== adHints.last) { adHints.last = j; post('adHints', JSON.parse(j)); }
