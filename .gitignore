@@ -18,6 +18,9 @@ logs/
 # Installer output
 dist/
 
+# Self-test reports (`duetport --selftest <file>`)
+selftest*.json
+
 # Editor / OS junk
 .DS_Store
 Thumbs.db

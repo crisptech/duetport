@@ -1,0 +1,67 @@
+[package]
+name = "duetport"
+version = "0.1.0"
+description = "Duetport: YouTube Music and Spotify's web player in one window"
+publish = false
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "duetport"
+path = "src/main.rs"
+
+[features]
+# Developer tools (F12) in every view. Debug builds always have them.
+devtools = ["wry/devtools"]
+
+[dependencies]
+duetport-core = { path = "../core" }
+tao.workspace = true
+wry.workspace = true
+webview2-com.workspace = true
+windows-core.workspace = true
+tray-icon.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Foundation",
+    "Media",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+embed-resource = "3"
+
+[package.metadata.packager]
+product-name = "Duetport"
+identifier = "com.crisptech.duetport"
+publisher = "Crisp Tech"
+copyright = "Copyright (c) 2026 Crisp Tech"
+category = "Music"
+homepage = "https://github.com/crisptech/duetport"
+long-description = "Unofficial. Not affiliated with, endorsed or sponsored by Spotify or YouTube."
+before-packaging-command = "cargo build --release -p duetport"
+out-dir = "../../target/packager"
+binaries = [{ path = "duetport", main = true }]
+icons = ["../../assets/icon.ico"]
+formats = ["nsis"]
+license-file = "../../LICENSE"
+
+[package.metadata.packager.windows]
+allow-downgrades = true
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"

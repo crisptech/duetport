@@ -1,0 +1,49 @@
+name: release
+
+# Builds the Windows installer when a version tag (v1.2.3) is pushed and attaches it to a
+# draft GitHub release. The draft is published by hand after checking it.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Version matches the tag
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path crates/app/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Cargo.toml says $v, tag is ${{ github.ref_name }}" }
+
+      - name: Installer
+        run: |
+          cargo install cargo-packager --locked --version 0.11.8
+          cargo packager --release -p duetport
+
+      - name: Draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $v = $tag.TrimStart('v')
+          # Release notes: this version's section of the changelog.
+          $notes = (Get-Content CHANGELOG.md -Raw) -split "(?m)^## " | Where-Object { $_ -like "$v*" } | Select-Object -First 1
+          Set-Content notes.md ("## " + $notes)
+          $exe = Get-ChildItem target/packager -Filter *.exe | Select-Object -First 1
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          Set-Content "$($exe.FullName).sha256" "$hash  $($exe.Name)"
+          gh release create $tag --draft --title "Duetport $v" --notes-file notes.md
+          gh release upload $tag $exe.FullName "$($exe.FullName).sha256" --clobber

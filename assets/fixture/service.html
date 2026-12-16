@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; media-src blob:; img-src 'self'">
+<title>Duetport test fixture</title>
+<link rel="stylesheet" href="fixture.css">
+</head>
+<body>
+<main>
+  <p class="tag">Duetport test fixture</p>
+  <h1 id="svc">service</h1>
+  <p>A stand-in for a music service, used by Duetport's tests. It plays quiet test tones.</p>
+  <div id="now"><img id="art" alt=""><div><b id="title">Not started</b><br><span id="artist"></span><br><span id="state">paused</span></div></div>
+  <p><button id="play">Play</button> <button id="pause">Pause</button> <button id="next">Next</button> <button id="ad">Fake 4 s ad</button></p>
+  <div id="player"></div>
+  <div id="account"></div>
+</main>
+<script src="fixture.js"></script>
+</body>
+</html>

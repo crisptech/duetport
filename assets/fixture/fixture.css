@@ -1,0 +1,8 @@
+body { margin: 0; background: #1b1b22; color: #e6e5ec; font: 14px/1.5 "Segoe UI", system-ui, sans-serif; }
+main { max-width: 560px; margin: 48px auto; padding: 0 24px; }
+.tag { color: #ffcf7a; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; font-size: 12px; }
+h1 { margin: 0 0 8px; font-size: 30px; }
+#now { display: flex; gap: 16px; align-items: center; margin: 24px 0; padding: 14px; background: #24242d; border-radius: 10px; }
+#art { width: 96px; height: 96px; border-radius: 8px; }
+button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid #3a3a46; background: #2a2a34; color: inherit; cursor: pointer; }
+.ad-showing #now { outline: 2px solid #ffcf7a; }

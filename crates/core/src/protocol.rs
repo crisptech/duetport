@@ -1,0 +1,316 @@
+//! Messages from the pages (adapters, frame, mini player) and the origin checks on them.
+//!
+//! Every message arrives as JSON over wry's IPC with the sending document's URL. Ad iframes and
+//! other frames can reach the same channel, so the URL is checked before anything is parsed.
+
+use crate::svc::{ServiceConfig, Svc};
+use serde_json::Value;
+
+/// Our own pages are served from these custom-protocol origins.
+pub const FRAME_ORIGIN: &str = "http://duetport.localhost";
+
+const MAX_TEXT: usize = 300;
+const MAX_URL: usize = 2048;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub artwork: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PageMsg {
+    Ready,
+    /// `None` when the page cleared its metadata.
+    Meta(Option<Track>),
+    /// The Media Session actions the page currently handles.
+    Actions(Vec<String>),
+    /// From the page's main media element (not mediaSession.playbackState, which Spotify never
+    /// sets). `t`/`d` in seconds when known.
+    Playback { playing: bool, t: Option<f64>, d: Option<f64> },
+    /// The adapter's service-specific "an ad is on" hint.
+    AdHint(bool),
+    SignedIn(Option<bool>),
+    Theme(bool),
+}
+
+/// Splits `scheme://host[:port]/...` and returns (scheme, lowercased host).
+pub fn scheme_host(url: &str) -> Option<(String, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?; // drop userinfo
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next()?.to_string(),
+        None => authority.split(':').next()?.to_string(),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme.to_ascii_lowercase(), host.to_ascii_lowercase()))
+}
+
+/// True when `source` (the sending document's URL) belongs to this service.
+pub fn service_source_ok(source: &str, cfg: &ServiceConfig) -> bool {
+    let Some((scheme, host)) = scheme_host(source) else { return false };
+    let scheme_ok = scheme == "https" || (!cfg.https_only && scheme == "http" && host.ends_with(".localhost"));
+    scheme_ok && cfg.hosts.contains(&host)
+}
+
+/// True when `source` is one of our own pages (frame or mini player).
+pub fn frame_source_ok(source: &str) -> bool {
+    matches!(scheme_host(source), Some((s, h)) if s == "http" && h == "duetport.localhost")
+}
+
+/// True when a popup to `url` may open inside the app (sign-in hosts only).
+pub fn popup_ok(url: &str, cfg: &ServiceConfig) -> bool {
+    matches!(scheme_host(url), Some((s, h)) if s == "https" && cfg.popup_hosts.contains(&h))
+}
+
+fn text(v: &Value) -> String {
+    let s = v.as_str().unwrap_or("").trim();
+    s.chars().take(MAX_TEXT).collect()
+}
+
+fn num(v: &Value) -> Option<f64> {
+    v.as_f64().filter(|x| x.is_finite() && *x >= 0.0)
+}
+
+/// Only http(s) images, and plain http only from a `.localhost` host (the fixture).
+fn image_url(src: &str) -> Option<String> {
+    if src.len() > MAX_URL {
+        return None;
+    }
+    let (scheme, host) = scheme_host(src)?;
+    let ok = scheme == "https" || (scheme == "http" && host.ends_with(".localhost"));
+    ok.then(|| src.to_string())
+}
+
+/// Picks the artwork closest to 300 px wide (big enough for the bar and mini player, not huge).
+fn pick_artwork(list: &Value) -> Option<String> {
+    let arr = list.as_array()?;
+    let mut best: Option<(u32, String)> = None;
+    for a in arr {
+        let Some(src) = a.get("src").and_then(Value::as_str).and_then(image_url) else { continue };
+        let w = a
+            .get("sizes")
+            .and_then(Value::as_str)
+            .and_then(|s| s.split(['x', 'X']).next())
+            .and_then(|w| w.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let score = (w as i64 - 300).unsigned_abs() as u32;
+        if best.as_ref().is_none_or(|(b, _)| score < *b) {
+            best = Some((score, src));
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
+/// Parses an adapter message body: `{"svc":"ytm","type":"meta","data":{...}}`.
+/// Returns the service the message claims and the message. Unknown types give `None`.
+pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let svc = Svc::from_key(v.get("svc")?.as_str()?)?;
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    let msg = match v.get("type")?.as_str()? {
+        "ready" => PageMsg::Ready,
+        "meta" => {
+            if data.is_null() {
+                PageMsg::Meta(None)
+            } else {
+                let t = Track {
+                    title: text(&data["title"]),
+                    artist: text(&data["artist"]),
+                    album: text(&data["album"]),
+                    artwork: pick_artwork(&data["artwork"]),
+                };
+                if t.title.is_empty() && t.artist.is_empty() { PageMsg::Meta(None) } else { PageMsg::Meta(Some(t)) }
+            }
+        }
+        "actions" => PageMsg::Actions(
+            data["list"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str()).take(16).map(|s| text(&Value::from(s))).collect())
+                .unwrap_or_default(),
+        ),
+        "playback" => PageMsg::Playback { playing: data["playing"].as_bool()?, t: num(&data["t"]), d: num(&data["d"]) },
+        "ad" => PageMsg::AdHint(data["active"].as_bool()?),
+        "account" => PageMsg::SignedIn(data["signedIn"].as_bool()),
+        "theme" => PageMsg::Theme(data["applied"].as_bool()?),
+        _ => return None,
+    };
+    Some((svc, msg))
+}
+
+/// Commands from our own pages.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FrameCmd {
+    Ready,
+    Show(Svc),
+    Play(Option<Svc>),
+    Pause(Option<Svc>),
+    Toggle(Option<Svc>),
+    Next(Option<Svc>),
+    Previous(Option<Svc>),
+    Mute(Svc),
+    Home(Svc),
+    Setting { name: String, value: bool },
+    SettingsPanel(bool),
+    Mini(bool),
+    /// From the mini player: bring the main window back.
+    Expand,
+    /// From the mini player: start a window drag.
+    Drag,
+    /// The release JSON the frame fetched (it may be an error body).
+    UpdateResult(String),
+    OpenUpdate,
+    Quit,
+}
+
+pub fn parse_frame(body: &str) -> Option<FrameCmd> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let svc = || v.get("svc").and_then(Value::as_str).and_then(Svc::from_key);
+    Some(match v.get("cmd")?.as_str()? {
+        "ready" => FrameCmd::Ready,
+        "show" => FrameCmd::Show(svc()?),
+        "play" => FrameCmd::Play(svc()),
+        "pause" => FrameCmd::Pause(svc()),
+        "toggle" => FrameCmd::Toggle(svc()),
+        "next" => FrameCmd::Next(svc()),
+        "previous" => FrameCmd::Previous(svc()),
+        "mute" => FrameCmd::Mute(svc()?),
+        "home" => FrameCmd::Home(svc()?),
+        "setting" => FrameCmd::Setting { name: v.get("name")?.as_str()?.to_string(), value: v.get("value")?.as_bool()? },
+        "settings" => FrameCmd::SettingsPanel(v.get("open")?.as_bool()?),
+        "mini" => FrameCmd::Mini(v.get("open")?.as_bool()?),
+        "expand" => FrameCmd::Expand,
+        "drag" => FrameCmd::Drag,
+        "updateResult" => FrameCmd::UpdateResult(v.get("body")?.as_str()?.chars().take(256 * 1024).collect()),
+        "openUpdate" => FrameCmd::OpenUpdate,
+        "quit" => FrameCmd::Quit,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ytm() -> ServiceConfig {
+        ServiceConfig::real(Svc::Ytm)
+    }
+
+    #[test]
+    fn origin_checks() {
+        let c = ytm();
+        assert!(service_source_ok("https://music.youtube.com/watch?v=x", &c));
+        assert!(service_source_ok("https://MUSIC.youtube.com:443/", &c));
+        assert!(!service_source_ok("http://music.youtube.com/", &c), "plain http refused");
+        assert!(!service_source_ok("https://googleads.g.doubleclick.net/pagead", &c), "ad frame refused");
+        assert!(!service_source_ok("https://music.youtube.com.evil.example/", &c));
+        assert!(!service_source_ok("https://evil.example/?https://music.youtube.com/", &c));
+        assert!(!service_source_ok("https://user@evil.example/", &c));
+        assert!(!service_source_ok("https://music.youtube.com@evil.example/", &c));
+        assert!(!service_source_ok("about:blank", &c));
+        assert!(!service_source_ok("", &c));
+        let sp = ServiceConfig::real(Svc::Spotify);
+        assert!(!service_source_ok("https://music.youtube.com/", &sp), "other service refused");
+    }
+
+    #[test]
+    fn fixture_origin_is_http_localhost_only() {
+        let f = ServiceConfig::fixture(Svc::Spotify);
+        assert!(service_source_ok("http://fixture.localhost/service.html?svc=spotify", &f));
+        assert!(!service_source_ok("http://duetport.localhost/index.html", &f));
+        assert!(!service_source_ok("https://open.spotify.com/", &f));
+    }
+
+    #[test]
+    fn frame_origin() {
+        assert!(frame_source_ok("http://duetport.localhost/index.html"));
+        assert!(frame_source_ok("http://duetport.localhost/mini.html"));
+        assert!(!frame_source_ok("https://duetport.localhost/"));
+        assert!(!frame_source_ok("http://fixture.localhost/"));
+        assert!(!frame_source_ok("https://open.spotify.com/"));
+    }
+
+    #[test]
+    fn popups_only_to_sign_in_hosts() {
+        let c = ytm();
+        assert!(popup_ok("https://accounts.google.com/ServiceLogin?x", &c));
+        assert!(!popup_ok("http://accounts.google.com/", &c));
+        assert!(!popup_ok("https://ads.example/", &c));
+        assert!(!popup_ok("https://accounts.spotify.com/", &c));
+    }
+
+    #[test]
+    fn parses_meta_and_picks_artwork() {
+        let body = r#"{"svc":"spotify","type":"meta","data":{"title":"  Song ","artist":"A","album":"B",
+            "artwork":[{"src":"https://i.scdn.co/64","sizes":"64x64"},{"src":"https://i.scdn.co/300","sizes":"300x300"},
+                       {"src":"https://i.scdn.co/640","sizes":"640x640"},{"src":"javascript:alert(1)","sizes":"300x300"}]}}"#;
+        let (svc, m) = parse_page(body).unwrap();
+        assert_eq!(svc, Svc::Spotify);
+        assert_eq!(
+            m,
+            PageMsg::Meta(Some(Track {
+                title: "Song".into(),
+                artist: "A".into(),
+                album: "B".into(),
+                artwork: Some("https://i.scdn.co/300".into())
+            }))
+        );
+    }
+
+    #[test]
+    fn artwork_without_sizes_and_bad_schemes() {
+        let body = r#"{"svc":"ytm","type":"meta","data":{"title":"T","artist":"","artwork":[
+            {"src":"data:image/png;base64,AAAA"},{"src":"http://evil.example/x.jpg"},{"src":"https://i.ytimg.com/x.jpg","sizes":"undefinedxundefined"}]}}"#;
+        let (_, m) = parse_page(body).unwrap();
+        let PageMsg::Meta(Some(t)) = m else { panic!() };
+        assert_eq!(t.artwork.as_deref(), Some("https://i.ytimg.com/x.jpg"));
+    }
+
+    #[test]
+    fn empty_meta_is_none_and_long_text_is_cut() {
+        let (_, m) = parse_page(r#"{"svc":"ytm","type":"meta","data":{"title":"","artist":""}}"#).unwrap();
+        assert_eq!(m, PageMsg::Meta(None));
+        let long = "x".repeat(5000);
+        let (_, m) = parse_page(&format!(r#"{{"svc":"ytm","type":"meta","data":{{"title":"{long}"}}}}"#)).unwrap();
+        let PageMsg::Meta(Some(t)) = m else { panic!() };
+        assert_eq!(t.title.chars().count(), 300);
+    }
+
+    #[test]
+    fn parses_playback_and_rejects_junk() {
+        let (_, m) = parse_page(r#"{"svc":"ytm","type":"playback","data":{"playing":true,"t":12.5,"d":null}}"#).unwrap();
+        assert_eq!(m, PageMsg::Playback { playing: true, t: Some(12.5), d: None });
+        let (_, m) = parse_page(r#"{"svc":"ytm","type":"playback","data":{"playing":false,"t":-1,"d":"NaN"}}"#).unwrap();
+        assert_eq!(m, PageMsg::Playback { playing: false, t: None, d: None });
+        assert!(parse_page(r#"{"svc":"ytm","type":"playback","data":{}}"#).is_none());
+        assert!(parse_page(r#"{"svc":"other","type":"ready"}"#).is_none());
+        assert!(parse_page(r#"{"svc":"ytm","type":"nope"}"#).is_none());
+        assert!(parse_page("not json").is_none());
+    }
+
+    #[test]
+    fn parses_frame_commands() {
+        assert_eq!(parse_frame(r#"{"cmd":"show","svc":"spotify"}"#), Some(FrameCmd::Show(Svc::Spotify)));
+        assert_eq!(parse_frame(r#"{"cmd":"toggle"}"#), Some(FrameCmd::Toggle(None)));
+        assert_eq!(
+            parse_frame(r#"{"cmd":"setting","name":"adMute","value":true}"#),
+            Some(FrameCmd::Setting { name: "adMute".into(), value: true })
+        );
+        assert_eq!(parse_frame(r#"{"cmd":"mini","open":true}"#), Some(FrameCmd::Mini(true)));
+        assert_eq!(parse_frame(r#"{"cmd":"show"}"#), None);
+        assert_eq!(parse_frame(r#"{"cmd":"rm -rf"}"#), None);
+    }
+
+    #[test]
+    fn scheme_host_edge_cases() {
+        assert_eq!(scheme_host("https://[::1]:8080/x"), Some(("https".into(), "::1".into())));
+        assert_eq!(scheme_host("https://a.b?x"), Some(("https".into(), "a.b".into())));
+        assert_eq!(scheme_host("https:///x"), None);
+        assert_eq!(scheme_host("nothing"), None);
+    }
+}

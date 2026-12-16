@@ -1,0 +1,17 @@
+/* Duetport's light restyle of YouTube Music. Turned off in Settings > Restyle pages.
+   Cosmetic only: never hides content, ads or prompts. */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: #3b3b46 transparent;
+}
+::selection {
+  background: #7c9cff55;
+}
+ytmusic-two-row-item-renderer img,
+ytmusic-responsive-list-item-renderer img {
+  border-radius: 6px;
+}
+:focus-visible {
+  outline: 2px solid #7c9cff !important;
+  outline-offset: 2px;
+}
