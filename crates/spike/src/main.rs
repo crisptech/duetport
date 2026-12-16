@@ -68,7 +68,15 @@ fn log(msg: impl AsRef<str>) {
 
 fn repo_dir() -> PathBuf {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-    fs::canonicalize(&p).unwrap_or(p)
+    let c = fs::canonicalize(&p).unwrap_or(p);
+    // canonicalize returns a verbatim `\\?\` path on Windows. WebView2's network process
+    // cannot open its cookie database under such a path and silently keeps cookies in
+    // memory only, so every sign-in is lost on exit. Strip the prefix.
+    let s = c.to_string_lossy().into_owned();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => c,
+    }
 }
 
 // ---- services -----------------------------------------------------------------------------
@@ -290,6 +298,12 @@ impl App {
             ("show", Some(s)) => self.show(Some(s)),
             ("mute", Some(s)) => self.set_muted(s, !self.muted[s.idx()]),
             ("hideviews", _) => self.show(None),
+            ("home", _) => {
+                if let Some(s) = self.shown {
+                    let r = self.view(s).load_url(s.url());
+                    log(format!("HOME {} {r:?}", s.key()));
+                }
+            }
             ("minimize", _) => self.window.set_minimized(true),
             ("totray", _) => {
                 self.window.set_visible(false);
