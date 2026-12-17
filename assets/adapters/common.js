@@ -4,7 +4,7 @@
 // skips or speeds up anything. No innerHTML, no eval; the theme is a constructed style sheet.
 //
 // Called as common(CFG, SVC): CFG = { svc, hosts, theme, css }, SVC = the service file's object
-// with adHint() and signedIn().
+// with adHint(), signedIn(), search(q), collect(q) and open(item).
 (function (CFG, SVC) {
   'use strict';
   if (window.top !== window) return;
@@ -133,6 +133,56 @@
   }, 5000);
   setTimeout(checkAccount, 2500);
 
+  // ---- Search -------------------------------------------------------------------------------
+  // The host starts a search, then polls ('searchPoll') until the page lists results. Polling
+  // from the host keeps working while this page is hidden and its own timers are throttled.
+  // SVC.search(q) runs the site's own search in place; SVC.collect(q) reads what the page lists
+  // for q (or what it lists now, for q = null); SVC.open(item) opens one the site's own way.
+  const sig = (r) => (r && r.state === 'empty') ? 'EMPTY' : ((r && r.items) || []).map((i) => i.kind + '|' + i.title + '|' + (i.href || '')).join('\n');
+  let srch = null;
+  let found = { id: 0, items: [] };
+  const finish = (items) => {
+    found = { id: srch.id, items };
+    post('results', { id: srch.id, items: items.map((it, idx) => ({ kind: it.kind, title: it.title, subtitle: it.subtitle || '', art: it.art || null, idx })) });
+    srch = null;
+  };
+  const searchStart = (a) => {
+    if (!a || typeof a.q !== 'string') return;
+    let before = '';
+    try { before = sig(SVC.collect(null)); } catch (_) { before = ''; }
+    srch = { id: a.id, q: a.q, before, last: null, same: 0, at: Date.now() };
+    try { SVC.search(a.q); } catch (_) { post('results', { id: a.id, error: 'This page cannot search right now' }); srch = null; }
+  };
+  const searchPoll = () => {
+    if (!srch) return;
+    let r = null;
+    try { r = SVC.collect(srch.q); } catch (_) { r = null; }
+    if (!r) return;
+    const empty = r.state === 'empty';
+    const items = empty ? [] : (r.items || []).slice(0, 20);
+    if (!empty && !items.length) return;
+    const s = sig(r);
+    // The previous search's results (or its "no results" page) can stay up for a moment,
+    // sometimes after the address already shows the new query.
+    if (s === srch.before && Date.now() - srch.at < 1500) return;
+    // Wait until two polls in a row agree, so a half-rendered page is not sent.
+    if (s === srch.last) srch.same++; else { srch.last = s; srch.same = 0; }
+    if (srch.same >= 1) finish(items);
+  };
+  const pickResult = (a) => {
+    if (!a || a.id !== found.id) return;
+    const it = found.items[a.idx];
+    if (it) { try { SVC.open(it); } catch (_) { /* the page changed under us */ } }
+  };
+
+  // Ctrl+K inside a service page opens Duetport's search.
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault(); e.stopPropagation();
+      post('key', { name: 'search' });
+    }
+  }, true);
+
   // ---- Commands from the host -----------------------------------------------------------------
   const call = (action) => {
     const h = handlers[action];
@@ -148,6 +198,9 @@
       case 'next': call('nexttrack'); break;
       case 'previous': call('previoustrack'); break;
       case 'theme': themeOn = !!arg; applyTheme(); break;
+      case 'search': searchStart(arg); break;
+      case 'searchPoll': searchPoll(); break;
+      case 'pick': pickResult(arg); break;
       case 'resend':
         lastMeta = ''; lastActions = ''; lastAd = null; lastSigned = undefined;
         sendMeta(); sendActions(); sendPlayback(true); checkAd(); checkAccount(); applyTheme();

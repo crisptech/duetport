@@ -120,6 +120,8 @@ impl Player {
             PageMsg::AdHint(h) => s.ad_hint = h,
             PageMsg::SignedIn(v) => s.signed_in = v,
             PageMsg::Theme(v) => s.theme_applied = v,
+            // Search traffic is the app's business, not playback state.
+            PageMsg::Results { .. } | PageMsg::SearchKey => {}
         }
         fx.extend(self.mute_effects());
         if *self != before {

@@ -101,6 +101,108 @@
   $('next').addEventListener('click', () => { if (!inAd) load(i + 1, true); });
   $('ad').addEventListener('click', () => ad(4));
 
-  window.__fixture = Object.freeze({ ad, state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime }) });
+  // ---- Search, shaped like each real site's search page (as seen 2026-12-16) ----------------
+  // YouTube Music: a search box that submits on a keypress Enter, results in a
+  // ytmusic-search-page with a top card and rows. Spotify: the router follows history changes
+  // to /search/<q>, results in data-testid shelves. The query "nothing" finds nothing.
+  let page = 'home';
+  let searches = 0;
+  const playTitle = (title) => {
+    if (inAd) return;
+    i = 0; audio.src = tracks[0].src;
+    setMeta({ title, artist: 'Search result (' + svc + ')', album: '', art: tracks[0].art });
+    audio.play();
+  };
+  const el = (tag, attrs, text, kids) => {
+    const e = document.createElement(tag);
+    for (const k in attrs || {}) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    (kids || []).forEach((c) => e.appendChild(c));
+    return e;
+  };
+  const art = (n) => el('img', { src: 'http://fixture.localhost/art-' + n + '.svg', alt: '' });
+  const setPage = (p) => { page = p; $('page').textContent = 'Page: ' + p; };
+  const results = $('results');
+
+  const renderYtm = (q) => {
+    results.replaceChildren();
+    const sp = el('ytmusic-search-page');
+    if (q === 'nothing') {
+      sp.appendChild(el('ytmusic-message-renderer', {}, 'No results found'));
+    } else {
+      const card = el('ytmusic-card-shelf-renderer', {}, null, [el('div', { class: 'main-card-container' }, null, [
+        el('a', { href: 'watch?v=fxtop', 'data-title': q + ' top song' }, null, [art(1)]),
+        el('yt-formatted-string', { class: 'title' }, q + ' top song'),
+        el('div', { class: 'subtitle' }, 'Song • Test tones • 0:30'),
+      ])]);
+      sp.appendChild(card);
+      const rows = [['song one', 'Song • Test tones | 10 plays', 'watch?v=fx1', 2], ['video', 'Video • Test tones • 5 views', 'watch?v=fx2', 3],
+        ['album', 'Album • Test tones • 2026', 'browse/MPREfx', 1], ['artist', 'Artist • 3 listeners', 'channel/UCfx', 2]];
+      for (const [name, sub, href, n] of rows) {
+        sp.appendChild(el('ytmusic-responsive-list-item-renderer', {}, null, [
+          art(n),
+          el('div', { class: 'title' }, null, [el('a', { href, 'data-title': q + ' ' + name }, q + ' ' + name)]),
+          el('div', { class: 'secondary-flex-columns' }, null, sub.split(' | ').map((s) => el('yt-formatted-string', {}, s))),
+        ]));
+      }
+    }
+    results.appendChild(sp);
+  };
+  const renderSpotify = (q) => {
+    results.replaceChildren();
+    if (q === 'nothing') { results.appendChild(el('h1', {}, 'No results found for "' + q + '"')); return; }
+    const top = el('div', { 'data-testid': 'top-result-card' }, null, [
+      art(1), el('div', { 'data-encore-id': 'text' }, q + ' top song'),
+      el('a', { href: '/track/fxtop' }, 'open'), el('a', { href: '/artist/fx' }, 'Test tones'),
+      el('button', { 'data-testid': 'play-button', 'data-title': q + ' top song' }, 'Play'),
+    ]);
+    const tracks2 = el('div', { 'data-testid': 'search-tracks-result' }, null, ['song one', 'song two'].map((name, k) => el('div', { 'data-testid': 'tracklist-row' }, null, [
+      el('button', { 'aria-label': 'Play ' + q + ' ' + name, 'data-title': q + ' ' + name }, '>'),
+      art(k + 2), el('a', { href: '/track/fx' + k }, q + ' ' + name), el('a', { href: '/artist/fx' }, 'Test tones'),
+    ])));
+    const albums = el('section', { 'data-testid': 'albums-search-entity-shelf' }, null, [el('div', { 'data-encore-id': 'card' }, null, [
+      art(3), el('a', { href: '/album/fx' }, null, [el('span', { 'data-encore-id': 'cardTitle' }, q + ' album')]),
+      el('div', { 'data-encore-id': 'cardSubtitle' }, '2026 • Test tones'),
+    ])]);
+    results.append(top, tracks2, albums);
+  };
+
+  if (svc === 'ytm') {
+    const box = el('ytmusic-search-box', {}, null, [el('input', { placeholder: 'Search (stand-in)' })]);
+    box.addEventListener('keypress', (e) => {
+      if (e.key !== 'Enter') return;
+      const q = box.querySelector('input').value.trim();
+      searches++;
+      setTimeout(() => {
+        history.pushState({}, '', 'service.html?svc=ytm&q=' + encodeURIComponent(q).replace(/%20/g, '+'));
+        setPage('search'); renderYtm(q);
+      }, 300);
+    });
+    $('searchbox').appendChild(box);
+  } else {
+    window.addEventListener('popstate', () => {
+      const m = /^\/search\/(.+)$/.exec(location.pathname);
+      if (!m) return;
+      searches++;
+      const q = decodeURIComponent(m[1]);
+      setTimeout(() => { setPage('search'); renderSpotify(q); }, 300);
+    });
+  }
+  // The sites' own links and play buttons: songs play, anything else "opens its page" in place.
+  results.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-title]');
+    if (b) { playTitle(b.getAttribute('data-title')); return; }
+    const a = e.target.closest('a[href]');
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute('href');
+    if (/^watch/.test(href)) { playTitle(a.getAttribute('data-title') || a.textContent); return; }
+    const kind = /album|MPRE/.test(href) ? 'album' : /artist|channel/.test(href) ? 'artist' : 'other';
+    history.pushState({}, '', svc === 'spotify' ? href : 'service.html?svc=ytm&page=' + kind);
+    setPage(kind);
+    results.replaceChildren(el('h2', {}, 'A ' + kind + ' page'));
+  });
+
+  window.__fixture = Object.freeze({ ad, state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches }) });
   load(0, false);
 })();

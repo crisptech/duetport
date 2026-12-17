@@ -5,6 +5,7 @@ pub mod layout;
 pub mod paths;
 pub mod policy;
 pub mod protocol;
+pub mod search;
 pub mod settings;
 pub mod state;
 pub mod svc;

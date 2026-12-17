@@ -16,12 +16,17 @@ copied: playback, ads and account limits are exactly what the services' own webs
 
 ![Duetport playing in its Spotify view (shown with the built-in test pages)](docs/screenshots/main.png)
 
+![Searching both services at once (shown with the built-in test pages)](docs/screenshots/search.png)
+
 <img src="docs/screenshots/mini.png" alt="The mini player" width="416">
 
 ## Features
 
 - **Both services, one window.** Switch between YouTube Music and Spotify from the sidebar. Both
   stay loaded and signed in, so switching is instant and the hidden one keeps playing.
+- **Search both at once.** One search box (Ctrl+K) runs your query in each service's own search and
+  shows both result lists side by side. Pick a song to play it, or an album, artist or playlist to
+  open it, in its own service. Playback keeps going while you search.
 - **One now-playing bar** with artwork, title, artist, progress and play/pause, next and previous
   for whichever service is playing.
 - **One at a time.** Starting playback in one service pauses the other.
@@ -64,6 +69,9 @@ The installer is not code-signed yet, so Windows SmartScreen may warn the first 
 - Click **YT Music** or **Spotify** in the sidebar and sign in to each service the first time,
   in the page itself. Duetport never sees or stores your passwords.
 - The bar at the bottom always shows what is playing, whichever service is on screen.
+- **Search** (top of the sidebar, or Ctrl+K anywhere in the window): type, press Enter, then pick a
+  result. The results are what each site's own search page lists, in its own order, so they match
+  what you would see there. Esc closes search.
 - **Settings** (bottom of the sidebar): restyle, mute ads, close to tray, mini player on top,
   update check, and buttons to reload either service.
 - If a sign-in ends on a "There was an issue" page, click **Settings > Reload a service** and
@@ -92,6 +100,8 @@ duetport [options]
 - Your sign-ins live only in the local web view profile (`%LOCALAPPDATA%\Duetport`), next to
   `settings.json` and a small log (`logs\duetport.log`) that never records track titles,
   page addresses with their parameters, or anything you type into the services.
+- Searches go to each service's own search, exactly as if you typed them on its site. Duetport
+  does not store or log what you search for.
 - The only request Duetport itself makes is the daily update check to `api.github.com`
   (turn it off in Settings). Everything else is the services' own pages talking to their own servers.
 - Ads are never blocked. The optional setting only mutes a service while it plays an ad.

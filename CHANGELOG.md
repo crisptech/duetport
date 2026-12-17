@@ -4,6 +4,8 @@ All notable changes to Duetport are listed here. Versions follow [Semantic Versi
 
 ## Unreleased
 
+- Search both services at once: one search box (sidebar or Ctrl+K) shows YouTube Music's and Spotify's own results side by side. Picking a song plays it in its service; albums, artists and playlists open there. Playback keeps going while you search.
+
 ## 0.1.0 - 2026-12-16
 
 First release: the shell.

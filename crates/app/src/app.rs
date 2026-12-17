@@ -10,7 +10,8 @@ use crate::{
 use duetport_core::{
     ServiceConfig, Svc,
     layout::main_layout,
-    protocol::{self, FrameCmd},
+    protocol::{self, FrameCmd, PageMsg},
+    search::Search,
     settings::{Settings, WindowBounds},
     state::{Effect, Player},
     update,
@@ -59,7 +60,9 @@ pub struct App {
     pub quit: bool,
     pub ready_logged: [bool; 3],
     pub last_timeline: Instant,
+    pub last_slow_tick: Instant,
     pub fixture: bool,
+    pub search: Search,
 }
 
 fn unix_now() -> u64 {
@@ -92,9 +95,14 @@ impl App {
         self.views.iter().for_each(views::notify_moved);
     }
 
+    /// A panel (settings or search) covers the content area; otherwise the chosen service shows.
+    fn panel_open(&self) -> bool {
+        self.settings_open || self.search.open
+    }
+
     fn apply_visibility(&self) {
         for svc in Svc::ALL {
-            let _ = self.view(svc).set_visible(!self.settings_open && svc == self.player.shown);
+            let _ = self.view(svc).set_visible(!self.panel_open() && svc == self.player.shown);
         }
         self.notify_moved();
     }
@@ -102,6 +110,10 @@ impl App {
     pub fn show(&mut self, svc: Svc) {
         self.player.shown = svc;
         self.settings_open = false;
+        if self.search.open {
+            self.search.open = false;
+            self.push_search();
+        }
         self.apply_visibility();
         if self.settings.last_service != svc.key() {
             self.settings.last_service = svc.key().into();
@@ -130,6 +142,7 @@ impl App {
         let o = s.as_object_mut().unwrap();
         o.insert("version".into(), json!(VERSION));
         o.insert("settingsOpen".into(), json!(self.settings_open));
+        o.insert("searchOpen".into(), json!(self.search.open));
         o.insert("miniOpen".into(), json!(self.mini.is_some()));
         o.insert(
             "settings".into(),
@@ -201,10 +214,84 @@ impl App {
         }
     }
 
-    /// Called about once a second.
+    /// Sends the search state (query, per-service status and results) to the frame.
+    pub fn push_search(&self) {
+        if self.frame_ready {
+            let _ = self.frame.evaluate_script(&format!("window.dp && window.dp.search({})", self.search.to_json()));
+        }
+    }
+
+    /// Called every 250 ms (200 ms in the self-test).
     pub fn tick(&mut self) {
+        // While a search runs, ask the pages for their results. Asking from here keeps working
+        // when a hidden page's own timers are slowed down.
+        if self.search.any_searching() {
+            for s in Svc::ALL {
+                if self.search.searching(s) {
+                    self.page_cmd(s, "searchPoll", None);
+                }
+            }
+            if self.search.check_timeouts(self.now_ms()) {
+                log("search: a service did not answer in time");
+                self.push_search();
+            }
+        }
+        if self.last_slow_tick.elapsed().as_millis() < 950 {
+            return;
+        }
+        self.last_slow_tick = Instant::now();
         if self.player.now_playing(self.now_ms()).is_some_and(|n| n.playing) {
             self.update_smtc(false);
+        }
+    }
+
+    // ---- search ----------------------------------------------------------------------------
+
+    pub fn set_search_open(&mut self, open: bool) {
+        self.search.open = open;
+        if open {
+            self.settings_open = false;
+            let _ = self.frame.focus();
+        }
+        self.apply_visibility();
+        self.push_state();
+        self.push_search();
+    }
+
+    /// Runs `q` in both services. The query itself is not logged.
+    pub fn start_search(&mut self, q: String) {
+        if !self.search.open {
+            self.set_search_open(true);
+        }
+        let n = q.chars().count();
+        let id = self.search.start(q.clone(), self.now_ms());
+        for s in Svc::ALL {
+            self.page_cmd(s, "search", Some(json!({ "id": id, "q": q })));
+        }
+        log(format!("search {id} started ({n} characters)"));
+        self.push_search();
+    }
+
+    /// Opens a result in its service: closes the panel, shows that service and lets its page
+    /// open the item the site's own way.
+    pub fn pick(&mut self, svc: Svc, id: u32, idx: u32) {
+        let Some(hit) = self.search.hit(svc, id, idx) else {
+            log("search: picked result is no longer current");
+            return;
+        };
+        log(format!("search {id}: open {} {} in {}", hit.kind.key(), idx, svc.key()));
+        self.page_cmd(svc, "pick", Some(json!({ "id": id, "idx": idx })));
+        self.show(svc);
+    }
+
+    fn on_results(&mut self, svc: Svc, id: u32, outcome: Result<Vec<duetport_core::search::Hit>, String>) {
+        let summary = match &outcome {
+            Ok(h) => format!("{} results", h.len()),
+            Err(e) => format!("failed: {e}"),
+        };
+        if self.search.answer(svc, id, outcome, self.now_ms()) {
+            log(format!("search {id}: {} {summary} in {} ms", svc.key(), self.search.took_ms(svc).unwrap_or(0)));
+            self.push_search();
         }
     }
 
@@ -260,7 +347,15 @@ impl App {
             log(format!("ignored message claiming {} from the {} view", claimed.key(), svc.key()));
             return;
         }
-        if msg == protocol::PageMsg::Ready {
+        let msg = match msg {
+            PageMsg::Results { id, outcome } => return self.on_results(svc, id, outcome),
+            PageMsg::SearchKey => {
+                self.show_main();
+                return self.set_search_open(true);
+            }
+            m => m,
+        };
+        if msg == PageMsg::Ready {
             log(format!("{} page ready {} at {} ms", svc.key(), redact(source), self.now_ms()));
             if !self.ready_logged[svc.idx()] {
                 self.ready_logged[svc.idx()] = true;
@@ -316,9 +411,16 @@ impl App {
             FrameCmd::Setting { name, value } => self.set_setting(&name, value),
             FrameCmd::SettingsPanel(open) => {
                 self.settings_open = open;
+                if open && self.search.open {
+                    self.search.open = false;
+                    self.push_search();
+                }
                 self.apply_visibility();
                 self.push_state();
             }
+            FrameCmd::SearchPanel(open) => self.set_search_open(open),
+            FrameCmd::Search(q) => self.start_search(q),
+            FrameCmd::Pick { svc, id, idx } => self.pick(svc, id, idx),
             FrameCmd::Mini(open) => {
                 if open {
                     self.open_mini(target);

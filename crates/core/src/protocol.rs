@@ -3,6 +3,7 @@
 //! Every message arrives as JSON over wry's IPC with the sending document's URL. Ad iframes and
 //! other frames can reach the same channel, so the URL is checked before anything is parsed.
 
+use crate::search::{self, Hit, Kind};
 use crate::svc::{ServiceConfig, Svc};
 use serde_json::Value;
 
@@ -34,6 +35,10 @@ pub enum PageMsg {
     AdHint(bool),
     SignedIn(Option<bool>),
     Theme(bool),
+    /// What the service's search page lists for search `id`, or why it could not search.
+    Results { id: u32, outcome: Result<Vec<Hit>, String> },
+    /// The user pressed the search shortcut (Ctrl+K) inside the page.
+    SearchKey,
 }
 
 /// Splits `scheme://host[:port]/...` and returns (scheme, lowercased host).
@@ -107,6 +112,34 @@ fn pick_artwork(list: &Value) -> Option<String> {
     best.map(|(_, s)| s)
 }
 
+/// `{"id":3,"items":[{"kind":"song","title":"..","subtitle":"..","art":"https://..","idx":0}]}` or
+/// `{"id":3,"error":"..."}`. Items without a title or a usable idx are dropped.
+fn parse_results(data: &Value) -> Option<PageMsg> {
+    let id = u32::try_from(data.get("id")?.as_u64()?).ok()?;
+    if let Some(e) = data.get("error").filter(|e| !e.is_null()) {
+        let e = text(e);
+        return Some(PageMsg::Results { id, outcome: Err(if e.is_empty() { "Search failed".into() } else { e }) });
+    }
+    let hits = data
+        .get("items")?
+        .as_array()?
+        .iter()
+        .filter_map(|it| {
+            let title = text(&it["title"]);
+            let idx = u32::try_from(it["idx"].as_u64()?).ok().filter(|i| *i < 10_000)?;
+            (!title.is_empty()).then(|| Hit {
+                kind: Kind::from_label(it["kind"].as_str().unwrap_or("")),
+                title,
+                subtitle: text(&it["subtitle"]),
+                art: it["art"].as_str().and_then(image_url),
+                idx,
+            })
+        })
+        .take(search::MAX_HITS)
+        .collect();
+    Some(PageMsg::Results { id, outcome: Ok(hits) })
+}
+
 /// Parses an adapter message body: `{"svc":"ytm","type":"meta","data":{...}}`.
 /// Returns the service the message claims and the message. Unknown types give `None`.
 pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
@@ -138,6 +171,8 @@ pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
         "ad" => PageMsg::AdHint(data["active"].as_bool()?),
         "account" => PageMsg::SignedIn(data["signedIn"].as_bool()),
         "theme" => PageMsg::Theme(data["applied"].as_bool()?),
+        "results" => parse_results(&data)?,
+        "key" if data["name"] == "search" => PageMsg::SearchKey,
         _ => return None,
     };
     Some((svc, msg))
@@ -157,6 +192,12 @@ pub enum FrameCmd {
     Home(Svc),
     Setting { name: String, value: bool },
     SettingsPanel(bool),
+    /// Open or close the search panel.
+    SearchPanel(bool),
+    /// Search both services (already cleaned).
+    Search(String),
+    /// Open result `idx` of search `id` in that service.
+    Pick { svc: Svc, id: u32, idx: u32 },
     Mini(bool),
     /// From the mini player: bring the main window back.
     Expand,
@@ -183,6 +224,13 @@ pub fn parse_frame(body: &str) -> Option<FrameCmd> {
         "home" => FrameCmd::Home(svc()?),
         "setting" => FrameCmd::Setting { name: v.get("name")?.as_str()?.to_string(), value: v.get("value")?.as_bool()? },
         "settings" => FrameCmd::SettingsPanel(v.get("open")?.as_bool()?),
+        "searchPanel" => FrameCmd::SearchPanel(v.get("open")?.as_bool()?),
+        "search" => FrameCmd::Search(search::clean_query(v.get("q")?.as_str()?)?),
+        "pick" => FrameCmd::Pick {
+            svc: svc()?,
+            id: u32::try_from(v.get("id")?.as_u64()?).ok()?,
+            idx: u32::try_from(v.get("idx")?.as_u64()?).ok()?,
+        },
         "mini" => FrameCmd::Mini(v.get("open")?.as_bool()?),
         "expand" => FrameCmd::Expand,
         "drag" => FrameCmd::Drag,
@@ -304,6 +352,51 @@ mod tests {
         assert_eq!(parse_frame(r#"{"cmd":"mini","open":true}"#), Some(FrameCmd::Mini(true)));
         assert_eq!(parse_frame(r#"{"cmd":"show"}"#), None);
         assert_eq!(parse_frame(r#"{"cmd":"rm -rf"}"#), None);
+    }
+
+    #[test]
+    fn parses_search_results() {
+        let body = r#"{"svc":"spotify","type":"results","data":{"id":4,"items":[
+            {"kind":"song","title":" Hope ","subtitle":"XXXTENTACION","art":"https://i.scdn.co/image/x","idx":0},
+            {"kind":"Single","title":"Moonlight","subtitle":"","art":"javascript:alert(1)","idx":1},
+            {"kind":"artist","title":"","idx":2},
+            {"kind":"album","title":"No idx"},
+            {"kind":"album","title":"Huge idx","idx":99999},
+            {"kind":"weird","title":"Thing","idx":5}]}}"#;
+        let (svc, m) = parse_page(body).unwrap();
+        assert_eq!(svc, Svc::Spotify);
+        let PageMsg::Results { id, outcome: Ok(h) } = m else { panic!("{m:?}") };
+        assert_eq!(id, 4);
+        assert_eq!(h.len(), 3, "untitled, idx-less and out-of-range items are dropped");
+        assert_eq!(h[0], Hit { kind: Kind::Song, title: "Hope".into(), subtitle: "XXXTENTACION".into(), art: Some("https://i.scdn.co/image/x".into()), idx: 0 });
+        assert_eq!((h[1].kind, h[1].art.as_deref()), (Kind::Album, None), "script URL refused as artwork");
+        assert_eq!(h[2].kind, Kind::Other);
+    }
+
+    #[test]
+    fn parses_search_errors_and_caps_results() {
+        let (_, m) = parse_page(r#"{"svc":"ytm","type":"results","data":{"id":1,"error":"Search box not found"}}"#).unwrap();
+        assert_eq!(m, PageMsg::Results { id: 1, outcome: Err("Search box not found".into()) });
+        let (_, m) = parse_page(r#"{"svc":"ytm","type":"results","data":{"id":1,"error":""}}"#).unwrap();
+        assert_eq!(m, PageMsg::Results { id: 1, outcome: Err("Search failed".into()) });
+        let items: Vec<String> = (0..60).map(|i| format!(r#"{{"kind":"song","title":"t{i}","idx":{i}}}"#)).collect();
+        let (_, m) = parse_page(&format!(r#"{{"svc":"ytm","type":"results","data":{{"id":2,"items":[{}]}}}}"#, items.join(","))).unwrap();
+        let PageMsg::Results { outcome: Ok(h), .. } = m else { panic!() };
+        assert_eq!(h.len(), search::MAX_HITS);
+        assert!(parse_page(r#"{"svc":"ytm","type":"results","data":{"items":[]}}"#).is_none(), "no id");
+        assert!(parse_page(r#"{"svc":"ytm","type":"results","data":{"id":-1,"items":[]}}"#).is_none());
+        assert_eq!(parse_page(r#"{"svc":"ytm","type":"key","data":{"name":"search"}}"#).map(|x| x.1), Some(PageMsg::SearchKey));
+        assert!(parse_page(r#"{"svc":"ytm","type":"key","data":{"name":"other"}}"#).is_none());
+    }
+
+    #[test]
+    fn parses_search_commands() {
+        assert_eq!(parse_frame(r#"{"cmd":"search","q":"  hope   x "}"#), Some(FrameCmd::Search("hope x".into())));
+        assert_eq!(parse_frame(r#"{"cmd":"search","q":"   "}"#), None, "empty query refused");
+        assert_eq!(parse_frame(r#"{"cmd":"searchPanel","open":true}"#), Some(FrameCmd::SearchPanel(true)));
+        assert_eq!(parse_frame(r#"{"cmd":"pick","svc":"ytm","id":3,"idx":7}"#), Some(FrameCmd::Pick { svc: Svc::Ytm, id: 3, idx: 7 }));
+        assert_eq!(parse_frame(r#"{"cmd":"pick","svc":"ytm","id":3}"#), None);
+        assert_eq!(parse_frame(r#"{"cmd":"pick","svc":"x","id":3,"idx":1}"#), None);
     }
 
     #[test]

@@ -10,7 +10,13 @@ use crate::{
     tray::TrayAction,
     views, winutil,
 };
-use duetport_core::{Svc, layout::main_layout, protocol::FrameCmd, settings::Settings};
+use duetport_core::{
+    Svc,
+    layout::main_layout,
+    protocol::FrameCmd,
+    search::{Hit, Kind, Side},
+    settings::Settings,
+};
 use serde_json::json;
 use std::{collections::HashMap, path::PathBuf, time::Instant};
 use tao::{event_loop::EventLoopWindowTarget, platform::windows::WindowExtWindows};
@@ -65,6 +71,44 @@ fn bar_want(title: &str) -> String {
 
 fn ok_if(cond: bool, seen: impl FnOnce() -> String) -> Result<(), String> {
     if cond { Ok(()) } else { Err(seen()) }
+}
+
+fn hits(app: &App, s: Svc) -> Vec<Hit> {
+    match app.search.side(s) {
+        Side::Done(h) => h.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn kinds(app: &App, s: Svc) -> Vec<&'static str> {
+    hits(app, s).iter().map(|h| h.kind.key()).collect()
+}
+
+fn visible(app: &App) -> [Option<bool>; 2] {
+    Svc::ALL.map(|s| views::is_visible(app.view(s)))
+}
+
+/// Opens the first result of `kind` from the current search; stashes its title as "want".
+fn pick_first(app: &mut App, t: Ev, c: &mut Ctx, svc: Svc, kind: Kind, skip: usize) {
+    let id = app.search.id();
+    if let Some(h) = hits(app, svc).into_iter().filter(|h| h.kind == kind).nth(skip) {
+        c.stash.insert("want", h.title.clone());
+        app.handle(FrameCmd::Pick { svc, id, idx: h.idx }, false, t);
+    }
+}
+
+/// Counts of result buttons the frame shows: [YouTube Music, Spotify].
+const HITS_PROBE: &str = "[document.querySelectorAll('.col[data-svc=ytm] .hit').length, document.querySelectorAll('.col[data-svc=spotify] .hit').length]";
+/// The YouTube Music stand-in's page and search count; both reset if the page reloads.
+const YTM_PAGE_PROBE: &str = "[window.__fixture.state().page, window.__fixture.state().searches]";
+
+/// Re-runs a probe about once a second until it gives `want`.
+fn probe_until(view: &wry::WebView, a: &App, c: &Ctx, ms: u64, key: &str, js: &str, want: &str) -> Result<(), String> {
+    let got = c.scripts.get(key).cloned().unwrap_or_default();
+    if got != want && ms % 1000 < 200 {
+        eval_into(view, a, key, js);
+    }
+    ok_if(got == want, || format!("{got} want {want}"))
 }
 
 fn steps() -> Vec<Step> {
@@ -325,6 +369,85 @@ fn steps() -> Vec<Step> {
             timeout_ms: 3_000,
             action: |a, _, _| a.show_main(),
             check: |a, _, _| ok_if(winutil::is_visible(a.window.hwnd()), || "not visible".into()),
+        },
+        Step {
+            name: "search panel hides the service views",
+            timeout_ms: 3_000,
+            action: |a, t, _| a.handle(FrameCmd::SearchPanel(true), false, t),
+            check: |a, _, _| ok_if(a.search.open && visible(a) == [Some(false), Some(false)], || format!("open={} {:?}", a.search.open, visible(a))),
+        },
+        Step {
+            name: "search both: each service lists its own results, in its own order",
+            timeout_ms: 10_000,
+            action: |a, t, _| a.handle(FrameCmd::Search("fixture".into()), false, t),
+            check: |a, _, _| {
+                let (y, s) = (kinds(a, Svc::Ytm), kinds(a, Svc::Spotify));
+                let titled = Svc::ALL.into_iter().all(|sv| hits(a, sv).iter().all(|h| h.title.starts_with("fixture ")));
+                ok_if(y == ["song", "song", "video", "album", "artist"] && s == ["song", "song", "song", "album"] && titled, || {
+                    format!("ytm={:?} spotify={:?}", a.search.side(Svc::Ytm), a.search.side(Svc::Spotify))
+                })
+            },
+        },
+        Step {
+            name: "frame shows both result lists",
+            timeout_ms: 5_000,
+            action: |a, _, _| eval_into(&a.frame, a, "hits", HITS_PROBE),
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "hits", HITS_PROBE, "[5,4]"),
+        },
+        Step {
+            name: "a search with no results says so in both",
+            timeout_ms: 10_000,
+            action: |a, t, _| a.handle(FrameCmd::Search("nothing".into()), false, t),
+            check: |a, _, _| {
+                let empty = Svc::ALL.map(|s| a.search.side(s) == &Side::Done(Vec::new()));
+                ok_if(empty == [true, true], || format!("ytm={:?} spotify={:?}", a.search.side(Svc::Ytm), a.search.side(Svc::Spotify)))
+            },
+        },
+        Step {
+            name: "a new search replaces the old results",
+            timeout_ms: 10_000,
+            action: |a, t, _| a.handle(FrameCmd::Search("fixture".into()), false, t),
+            check: |a, _, _| ok_if(hits(a, Svc::Ytm).len() == 5 && hits(a, Svc::Spotify).len() == 4, || format!("{} and {}", hits(a, Svc::Ytm).len(), hits(a, Svc::Spotify).len())),
+        },
+        Step {
+            name: "picking a Spotify song plays it there, pauses YouTube Music, closes search",
+            timeout_ms: 8_000,
+            action: |a, t, c| pick_first(a, t, c, Svc::Spotify, Kind::Song, 1),
+            check: |a, c, _| {
+                let want = c.stash.get("want").cloned().unwrap_or_default();
+                let sp = a.player.get(Svc::Spotify);
+                ok_if(
+                    !want.is_empty() && sp.playing && title(a, Svc::Spotify) == want && !a.player.get(Svc::Ytm).playing && !a.search.open && visible(a) == [Some(false), Some(true)],
+                    || format!("want={want:?} title={:?} playing={} ytm_playing={} open={} {:?}", title(a, Svc::Spotify), sp.playing, a.player.get(Svc::Ytm).playing, a.search.open, visible(a)),
+                )
+            },
+        },
+        Step {
+            name: "picking a YouTube Music album opens its page in place, no reload",
+            timeout_ms: 6_000,
+            action: |a, t, c| {
+                a.handle(FrameCmd::SearchPanel(true), false, t);
+                pick_first(a, t, c, Svc::Ytm, Kind::Album, 0);
+                eval_into(a.view(Svc::Ytm), a, "ytmPage", YTM_PAGE_PROBE);
+            },
+            check: |a, c, ms| {
+                probe_until(a.view(Svc::Ytm), a, c, ms, "ytmPage", YTM_PAGE_PROBE, r#"["album",3]"#)?;
+                ok_if(!a.search.open && visible(a) == [Some(true), Some(false)], || format!("open={} {:?}", a.search.open, visible(a)))
+            },
+        },
+        Step {
+            name: "Ctrl+K inside a service page opens search",
+            timeout_ms: 3_000,
+            action: |a, _, _| {
+                let _ = a.view(Svc::Ytm).evaluate_script("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))");
+            },
+            check: |a, _, _| ok_if(a.search.open && visible(a) == [Some(false), Some(false)], || format!("open={} {:?}", a.search.open, visible(a))),
+        },
+        Step {
+            name: "closing search shows the service again",
+            timeout_ms: 3_000,
+            action: |a, t, _| a.handle(FrameCmd::SearchPanel(false), false, t),
+            check: |a, _, _| ok_if(!a.search.open && visible(a) == [Some(true), Some(false)], || format!("open={} {:?}", a.search.open, visible(a))),
         },
         Step {
             name: "settings panel hides the service views",

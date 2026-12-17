@@ -21,7 +21,7 @@
     if (!S) return;
     document.querySelectorAll('.svc').forEach((b) => {
       const k = b.dataset.svc;
-      b.classList.toggle('active', S.shown === k && !S.settingsOpen);
+      b.classList.toggle('active', S.shown === k && !S.settingsOpen && !S.searchOpen);
       b.classList.toggle('playing', !!(S[k] && S[k].playing));
     });
     document.querySelectorAll('.mute').forEach((b) => {
@@ -59,7 +59,9 @@
     tick();
 
     $('settings').hidden = !S.settingsOpen;
-    $('placeholder').hidden = !!S.settingsOpen;
+    $('settings-btn').classList.toggle('active', !!S.settingsOpen);
+    setSearchOpen(!!S.searchOpen);
+    $('placeholder').hidden = !!(S.settingsOpen || S.searchOpen);
     $('placeholder-text').textContent = 'Loading ' + label[S.shown];
     document.querySelectorAll('[data-setting]').forEach((i) => { i.checked = !!S.settings[i.dataset.setting]; });
     $('version').textContent = S.version;
@@ -68,6 +70,63 @@
     if (S.update) up.title = 'Duetport ' + S.update.version + ' is out. Opens the release page.';
 
     if (S.updateDue && !fetching) checkUpdate();
+  }
+
+  // ---- search ----------------------------------------------------------------------------------
+  let R = null;
+  let searchShown = false;
+  function setSearchOpen(open) {
+    $('search').hidden = !open;
+    $('search-btn').classList.toggle('active', open);
+    if (open && !searchShown) { const q = $('q'); q.focus(); q.select(); }
+    searchShown = open;
+  }
+
+  const status = (side) => {
+    switch (side.status) {
+      case 'searching': return 'Searching';
+      case 'done': return side.items.length + (side.items.length === 1 ? ' result' : ' results') + (side.ms != null ? ' in ' + (side.ms / 1000).toFixed(1) + ' s' : '');
+      case 'empty': return 'Nothing found';
+      case 'failed': return side.error || 'Search failed';
+      default: return '';
+    }
+  };
+
+  function hitButton(svc, h) {
+    const b = document.createElement('button');
+    b.className = 'hit';
+    b.type = 'button';
+    const pic = document.createElement('span');
+    pic.className = 'pic' + (h.kind === 'artist' || h.kind === 'profile' ? ' round' : '');
+    if (h.art) { const img = document.createElement('img'); img.alt = ''; img.loading = 'lazy'; img.src = h.art; pic.appendChild(img); }
+    const txt = document.createElement('span');
+    txt.className = 'txt';
+    const t = document.createElement('span'); t.className = 't'; t.textContent = h.title;
+    // Some services repeat the kind as the subtitle ("Artist"); say it once.
+    const sub = (h.subtitle || '').split(' · ').filter((p) => p && p.toLowerCase() !== (h.label || '').toLowerCase());
+    const s = document.createElement('span'); s.className = 's'; s.textContent = [h.label].concat(sub).filter(Boolean).join(' · ');
+    txt.append(t, s);
+    b.append(pic, txt);
+    const verb = h.kind === 'song' || h.kind === 'video' || h.kind === 'episode' ? 'Play ' : 'Open ';
+    b.title = verb + (h.label ? h.label.toLowerCase() + ' ' : '') + '"' + h.title + '" in ' + label[svc];
+    b.setAttribute('aria-label', b.title);
+    b.addEventListener('click', () => post({ cmd: 'pick', svc, id: R.id, idx: h.idx }));
+    const li = document.createElement('li');
+    li.appendChild(b);
+    return li;
+  }
+
+  function renderSearch() {
+    if (!R) return;
+    if (document.activeElement !== $('q') && $('q').value !== R.query) $('q').value = R.query;
+    $('search-hint').hidden = !!R.id;
+    document.querySelectorAll('#search .col').forEach((col) => {
+      const svc = col.dataset.svc;
+      const side = R[svc];
+      col.classList.toggle('busy', side.status === 'searching');
+      col.querySelector('.status').textContent = status(side);
+      col.querySelector('.hits').replaceChildren(...side.items.map((h) => hitButton(svc, h)));
+    });
   }
 
   function tick() {
@@ -104,11 +163,28 @@
   $('settings-close').addEventListener('click', () => post({ cmd: 'settings', open: false }));
   $('mini-btn').addEventListener('click', () => post({ cmd: 'mini', open: !(S && S.miniOpen) }));
   $('update-btn').addEventListener('click', () => post({ cmd: 'openUpdate' }));
-  document.addEventListener('contextmenu', (e) => e.preventDefault());
+  $('search-btn').addEventListener('click', () => post({ cmd: 'searchPanel', open: !(S && S.searchOpen) }));
+  $('search-close').addEventListener('click', () => post({ cmd: 'searchPanel', open: false }));
+  $('search-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = $('q').value.trim();
+    if (q) post({ cmd: 'search', q });
+  });
+  document.addEventListener('contextmenu', (e) => { if (e.target !== $('q')) e.preventDefault(); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && S && S.settingsOpen) post({ cmd: 'settings', open: false });
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      if (S && S.searchOpen) { $('q').focus(); $('q').select(); } else post({ cmd: 'searchPanel', open: true });
+      return;
+    }
+    if (e.key !== 'Escape' || !S) return;
+    if (S.searchOpen) post({ cmd: 'searchPanel', open: false });
+    else if (S.settingsOpen) post({ cmd: 'settings', open: false });
   });
 
-  window.dp = Object.freeze({ update(state) { S = state; render(); } });
+  window.dp = Object.freeze({
+    update(state) { S = state; render(); },
+    search(r) { R = r; renderSearch(); },
+  });
   post({ cmd: 'ready' });
 })();

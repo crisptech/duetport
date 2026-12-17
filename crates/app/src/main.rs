@@ -218,8 +218,8 @@ fn main() {
         }
     }));
 
-    // A steady tick for the media-controls timeline and the self-test.
-    let tick_ms = if args.selftest.is_some() { 200 } else { 1000 };
+    // A steady tick for the media-controls timeline, search polling and the self-test.
+    let tick_ms = if args.selftest.is_some() { 200 } else { 250 };
     let p = proxy.clone();
     std::thread::spawn(move || {
         while p.send_event(UserEvent::Tick).is_ok() {
@@ -251,7 +251,9 @@ fn main() {
         quit: false,
         ready_logged: [false; 3],
         last_timeline: Instant::now(),
+        last_slow_tick: Instant::now(),
         fixture: args.fixture,
+        search: Default::default(),
     };
     app.layout();
     app.show(shown);

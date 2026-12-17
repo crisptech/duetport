@@ -1,12 +1,77 @@
-// Spotify specifics. Read-only probes; nothing here changes the page. Ads are also recognised
-// from their metadata ("Advertisement", no artist) on the Rust side.
-({
-  adHint() {
-    return !!document.querySelector('[data-testid="context-item-info-ad-title"], [data-testid="ad-link"], [data-testid="advertisement"]');
-  },
-  signedIn() {
-    if (document.querySelector('[data-testid="login-button"]')) return false;
-    if (document.querySelector('[data-testid="user-widget-link"]')) return true;
-    return null;
-  },
-})
+// Spotify specifics. The probes only read the page. Ads are also recognised from their metadata
+// ("Advertisement", no artist) on the Rust side. search() moves the site's own router to its
+// search page and open() presses the site's own play button or link for a result.
+(function () {
+  const t = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const dots = (s) => s.replace(/\s*•\s*/g, ' · ');
+  const KIND = { track: 'song', album: 'album', artist: 'artist', playlist: 'playlist', show: 'podcast', episode: 'episode', audiobook: 'audiobook', user: 'profile' };
+  const ENTITY = /^\/(track|album|artist|playlist|show|episode|audiobook|user)\//;
+  const kindOf = (href) => { const m = ENTITY.exec(href || ''); return m ? KIND[m[1]] : 'other'; };
+  const linkOf = (el) => Array.from(el.querySelectorAll('a[href]')).find((a) => ENTITY.test(a.getAttribute('href') || '')) || null;
+  const imgOf = (el) => { const i = el.querySelector('img'); return i && /^https?:/.test(i.src) ? i.src : null; };
+  const go = (path) => {
+    history.pushState({}, '', path);
+    dispatchEvent(new PopStateEvent('popstate', { state: {} }));
+  };
+  // Shelves on the search page, in the order shown, and how many of each to keep.
+  const SHELVES = [['artists', 2], ['albums', 3], ['playlists', 3], ['podcasts', 2], ['episodes', 2], ['audiobooks', 1]];
+
+  return {
+    adHint() {
+      return !!document.querySelector('[data-testid="context-item-info-ad-title"], [data-testid="ad-link"], [data-testid="advertisement"]');
+    },
+    signedIn() {
+      if (document.querySelector('[data-testid="login-button"]')) return false;
+      if (document.querySelector('[data-testid="user-widget-link"]')) return true;
+      return null;
+    },
+    // The web player follows history changes, so this is a same-page move (seen 2026-12-16).
+    search(q) {
+      const path = '/search/' + encodeURIComponent(q);
+      if (location.pathname !== path) go(path);
+    },
+    collect(q) {
+      const main = document.querySelector('main');
+      if (!main) return { state: 'loading', items: [] };
+      if (q !== null) {
+        let here = '';
+        try { here = decodeURIComponent(location.pathname); } catch (_) { here = location.pathname; }
+        if (here !== '/search/' + q) return { state: 'loading', items: [] };
+      }
+      const items = [];
+      const top = main.querySelector('[data-testid="top-result-card"]');
+      if (top) {
+        const a = linkOf(top);
+        const title = t((top.querySelector('[data-encore-id="text"]') || {}).textContent);
+        const by = Array.from(top.querySelectorAll('a[href^="/artist/"]')).map((x) => t(x.textContent)).filter((x) => x && x !== title);
+        if (title && a) items.push({ kind: kindOf(a.getAttribute('href')), title, subtitle: by.join(', '), art: imgOf(top), href: a.getAttribute('href'), a, play: top.querySelector('[data-testid="play-button"]') });
+      }
+      for (const row of Array.from(main.querySelectorAll('[data-testid="search-tracks-result"] [data-testid="tracklist-row"]')).slice(0, 4)) {
+        const a = row.querySelector('a[href^="/track/"]');
+        if (!a) continue;
+        const by = Array.from(row.querySelectorAll('a[href^="/artist/"]')).map((x) => t(x.textContent)).filter(Boolean);
+        items.push({ kind: 'song', title: t(a.textContent), subtitle: by.join(', '), art: imgOf(row), href: a.getAttribute('href'), a, play: row.querySelector('button[aria-label^="Play"], [data-testid="play-button"]') });
+      }
+      for (const [name, n] of SHELVES) {
+        const shelf = main.querySelector('[data-testid="' + name + '-search-entity-shelf"]');
+        if (!shelf) continue;
+        for (const card of Array.from(shelf.querySelectorAll('[data-encore-id="card"]')).slice(0, n)) {
+          const a = linkOf(card);
+          const title = t((card.querySelector('[data-encore-id="cardTitle"]') || {}).textContent);
+          if (!a || !title) continue;
+          items.push({ kind: kindOf(a.getAttribute('href')), title, subtitle: dots(t((card.querySelector('[data-encore-id="cardSubtitle"]') || {}).textContent)), art: imgOf(card), href: a.getAttribute('href'), a, play: null });
+        }
+      }
+      if (!items.length && /no results found/i.test(main.textContent || '')) return { state: 'empty', items: [] };
+      // The top result is usually also the first song; keep it once.
+      const seen = new Set();
+      return { state: 'ready', items: items.filter((it) => !seen.has(it.href) && seen.add(it.href)) };
+    },
+    // Songs and episodes: the site's own play button. Everything else: the site's own link.
+    open(it) {
+      if ((it.kind === 'song' || it.kind === 'episode') && it.play && it.play.isConnected) { it.play.click(); return; }
+      if (it.a && it.a.isConnected) { it.a.click(); return; }
+      if (it.href && ENTITY.test(it.href)) go(it.href);
+    },
+  };
+})()

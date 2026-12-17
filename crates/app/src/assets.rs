@@ -113,7 +113,14 @@ mod tests {
         let s = adapter_script(&ServiceConfig::real(Svc::Spotify), true);
         assert!(s.contains("\"svc\":\"spotify\""));
         assert!(s.contains("\"theme\":true"));
-        assert!(s.trim_end().ends_with("}));") || s.trim_end().ends_with("});"), "{}", &s[s.len() - 40..]);
+        assert!(s.starts_with("// Duetport adapter") && s.trim_end().ends_with("})());"), "{}", &s[s.len() - 40..]);
+        for svc in [YTM_JS, SPOTIFY_JS] {
+            // Each service file is one expression that returns its object.
+            assert!(svc.trim_end().ends_with("})()"), "service file must end with its IIFE call");
+            for f in ["adHint()", "signedIn()", "search(q)", "collect(q)", "open(it)"] {
+                assert!(svc.contains(f), "service file lacks {f}");
+            }
+        }
         assert!(!s.contains(".innerHTML") && !s.contains("eval(") && !s.contains("new Function"), "no innerHTML or eval in adapters");
     }
 
