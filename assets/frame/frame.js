@@ -82,17 +82,21 @@
     searchShown = open;
   }
 
+  const count = (n) => n + (n === 1 ? ' result' : ' results');
   const status = (side) => {
+    // Searching again for newer text: the count of what is still shown, with the spinner.
+    if (side.busy && side.items.length) return count(side.items.length);
     switch (side.status) {
       case 'searching': return 'Searching';
-      case 'done': return side.items.length + (side.items.length === 1 ? ' result' : ' results') + (side.ms != null ? ' in ' + (side.ms / 1000).toFixed(1) + ' s' : '');
+      case 'partial': return count(side.items.length) + ' so far';
+      case 'done': return count(side.items.length) + (side.ms != null ? ' in ' + (side.ms / 1000).toFixed(1) + ' s' : '');
       case 'empty': return 'Nothing found';
       case 'failed': return side.error || 'Search failed';
       default: return '';
     }
   };
 
-  function hitButton(svc, h) {
+  function hitButton(svc, id, h) {
     const b = document.createElement('button');
     b.className = 'hit';
     b.type = 'button';
@@ -104,13 +108,15 @@
     const t = document.createElement('span'); t.className = 't'; t.textContent = h.title;
     // Some services repeat the kind as the subtitle ("Artist"); say it once.
     const sub = (h.subtitle || '').split(' · ').filter((p) => p && p.toLowerCase() !== (h.label || '').toLowerCase());
-    const s = document.createElement('span'); s.className = 's'; s.textContent = [h.label].concat(sub).filter(Boolean).join(' · ');
+    const s = document.createElement('span'); s.className = 's';
+    if (h.explicit) { const e = document.createElement('span'); e.className = 'e'; e.textContent = 'E'; e.title = 'Explicit'; s.appendChild(e); }
+    s.appendChild(document.createTextNode([h.label].concat(sub).filter(Boolean).join(' · ')));
     txt.append(t, s);
     b.append(pic, txt);
     const verb = h.kind === 'song' || h.kind === 'video' || h.kind === 'episode' ? 'Play ' : 'Open ';
-    b.title = verb + (h.label ? h.label.toLowerCase() + ' ' : '') + '"' + h.title + '" in ' + label[svc];
+    b.title = verb + (h.explicit ? 'explicit ' : '') + (h.label ? h.label.toLowerCase() + ' ' : '') + '"' + h.title + '" in ' + label[svc];
     b.setAttribute('aria-label', b.title);
-    b.addEventListener('click', () => post({ cmd: 'pick', svc, id: R.id, idx: h.idx }));
+    b.addEventListener('click', () => post({ cmd: 'pick', svc, id, idx: h.idx }));
     const li = document.createElement('li');
     li.appendChild(b);
     return li;
@@ -119,14 +125,63 @@
   function renderSearch() {
     if (!R) return;
     if (document.activeElement !== $('q') && $('q').value !== R.query) $('q').value = R.query;
-    $('search-hint').hidden = !!R.id;
+    $('search-hint').hidden = !!R.query;
+    const now = R.query.toLowerCase();
     document.querySelectorAll('#search .col').forEach((col) => {
       const svc = col.dataset.svc;
       const side = R[svc];
-      col.classList.toggle('busy', side.status === 'searching');
+      col.classList.toggle('busy', side.busy || side.status === 'partial');
       col.querySelector('.status').textContent = status(side);
-      col.querySelector('.hits').replaceChildren(...side.items.map((h) => hitButton(svc, h)));
+      col.dataset.query = side.query;
+      // Results stay up while that service catches up with the typing. They are dimmed only
+      // when they no longer match the start of what is typed (text was deleted or changed).
+      col.classList.toggle('stale', !!side.items.length && !now.startsWith(side.query.toLowerCase()));
+      // Redraw only when the list itself changed, so artwork does not flicker.
+      const hits = col.querySelector('.hits');
+      const key = side.id + ' ' + JSON.stringify(side.items);
+      if (hits.dataset.key !== key) {
+        hits.dataset.key = key;
+        hits.replaceChildren(...side.items.map((h) => hitButton(svc, side.id, h)));
+      }
     });
+  }
+
+  // Live search: while you type, both services keep searching for what is typed so far (at most
+  // once every LIVE_EVERY_MS; a service busy with an earlier search gets the newest text as soon
+  // as that one shows results). When typing pauses for PAUSE_MS, or on Enter, the text goes out
+  // at once, replacing any older search still running.
+  const LIVE_EVERY_MS = 350;
+  const PAUSE_MS = 300;
+  let sent = '';
+  let sentAt = 0;
+  let typing = 0;
+  let pause = 0;
+  const cleaned = () => $('q').value.replace(/\s+/g, ' ').trim();
+  function runSearch() {
+    clearTimeout(typing);
+    typing = 0;
+    const q = cleaned();
+    if (q.length < 2 || q === sent) return;
+    sent = q;
+    sentAt = Date.now();
+    post({ cmd: 'search', q });
+  }
+  function searchNow() {
+    clearTimeout(typing);
+    clearTimeout(pause);
+    typing = 0;
+    const q = cleaned();
+    // The app leaves a service alone that is already on this exact text.
+    if (!q) return;
+    sent = q;
+    sentAt = Date.now();
+    post({ cmd: 'searchNow', q });
+  }
+  function typed() {
+    clearTimeout(pause);
+    pause = setTimeout(searchNow, PAUSE_MS);
+    if (typing) return; // a search for the latest text is already due
+    typing = setTimeout(runSearch, Math.max(0, sentAt + LIVE_EVERY_MS - Date.now()));
   }
 
   function tick() {
@@ -167,9 +222,9 @@
   $('search-close').addEventListener('click', () => post({ cmd: 'searchPanel', open: false }));
   $('search-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const q = $('q').value.trim();
-    if (q) post({ cmd: 'search', q });
+    searchNow();
   });
+  $('q').addEventListener('input', typed);
   document.addEventListener('contextmenu', (e) => { if (e.target !== $('q')) e.preventDefault(); });
   document.addEventListener('keydown', (e) => {
     if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {

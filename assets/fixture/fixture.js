@@ -142,13 +142,33 @@
         sp.appendChild(el('ytmusic-responsive-list-item-renderer', {}, null, [
           art(n),
           el('div', { class: 'title' }, null, [el('a', { href, 'data-title': q + ' ' + name }, q + ' ' + name)]),
+          // "song one" carries YouTube Music's explicit badge.
+          el('div', { class: 'badges' }, null, name === 'song one' ? [el('ytmusic-inline-badge-renderer', { class: 'explicit-badge' }, null, [el('yt-icon', { 'aria-label': 'Explicit' })])] : []),
           el('div', { class: 'secondary-flex-columns' }, null, sub.split(' | ').map((s) => el('yt-formatted-string', {}, s))),
         ]));
       }
     }
     results.appendChild(sp);
   };
+  // Signed in, Spotify shows one mixed list of rows; signed out, shelves. "classic ..." gets the latter.
+  // The list fills in two steps, like the real page, so the first rows can be shown before the rest.
+  const renderSpotifyRows = (q) => {
+    results.replaceChildren();
+    const grid = el('div', { role: 'grid' });
+    const rows = [['top song', '/track/fxtop', 'Song', 1], ['song one', '/track/fx0', 'Song', 2], ['song two', '/track/fx1', 'Song', 3], ['album', '/album/fx', 'Album', 3]];
+    const add = ([name, href, kind, n]) => grid.appendChild(el('div', { role: 'row' }, null, [
+      el('div', { 'data-testid': 'entity-image' }, null, [art(n)]),
+      el('a', { href }, null, [el('span', { 'data-testid': 'title' }, q + ' ' + name)]),
+      // "song one" carries Spotify's bare "E" tag in its subtitle.
+      el('span', { 'data-testid': 'subtitle' }, null, (name === 'song one' ? [el('span', {}, 'E')] : []).concat([el('span', {}, kind), el('a', { href: '/artist/fx' }, 'Test tones')])),
+      el('button', { 'aria-label': 'Play ' + q + ' ' + name, 'data-title': q + ' ' + name }, '>'),
+    ]));
+    rows.slice(0, 2).forEach(add);
+    results.appendChild(grid);
+    setTimeout(() => { if (grid.isConnected) rows.slice(2).forEach(add); }, 600);
+  };
   const renderSpotify = (q) => {
+    if (q !== 'nothing' && !/^classic/.test(q)) { renderSpotifyRows(q); return; }
     results.replaceChildren();
     if (q === 'nothing') { results.appendChild(el('h1', {}, 'No results found for "' + q + '"')); return; }
     const top = el('div', { 'data-testid': 'top-result-card' }, null, [

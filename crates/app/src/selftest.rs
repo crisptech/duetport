@@ -14,7 +14,7 @@ use duetport_core::{
     Svc,
     layout::main_layout,
     protocol::FrameCmd,
-    search::{Hit, Kind, Side},
+    search::{Hit, Kind, Status},
     settings::Settings,
 };
 use serde_json::json;
@@ -73,11 +73,20 @@ fn ok_if(cond: bool, seen: impl FnOnce() -> String) -> Result<(), String> {
     if cond { Ok(()) } else { Err(seen()) }
 }
 
+/// The settled results of the latest query (empty while that service is still on it).
 fn hits(app: &App, s: Svc) -> Vec<Hit> {
-    match app.search.side(s) {
-        Side::Done(h) => h.clone(),
-        _ => Vec::new(),
-    }
+    let settled = app.search.status(s) == &Status::Done && app.search.hits_query(s) == app.search.query();
+    if settled { app.search.hits(s).to_vec() } else { Vec::new() }
+}
+
+/// Status, query and result count per service, for failure messages.
+fn sides(app: &App) -> String {
+    Svc::ALL.map(|s| format!("{}={:?} for {:?}: {}", s.key(), app.search.status(s), app.search.hits_query(s), app.search.hits(s).len())).join(", ")
+}
+
+/// The latest query settled with no results in this service.
+fn settled_empty(app: &App, s: Svc) -> bool {
+    app.search.status(s) == &Status::Done && app.search.hits_query(s) == app.search.query() && app.search.hits(s).is_empty()
 }
 
 fn kinds(app: &App, s: Svc) -> Vec<&'static str> {
@@ -90,7 +99,7 @@ fn visible(app: &App) -> [Option<bool>; 2] {
 
 /// Opens the first result of `kind` from the current search; stashes its title as "want".
 fn pick_first(app: &mut App, t: Ev, c: &mut Ctx, svc: Svc, kind: Kind, skip: usize) {
-    let id = app.search.id();
+    let id = app.search.hits_id(svc);
     if let Some(h) = hits(app, svc).into_iter().filter(|h| h.kind == kind).nth(skip) {
         c.stash.insert("want", h.title.clone());
         app.handle(FrameCmd::Pick { svc, id, idx: h.idx }, false, t);
@@ -99,6 +108,13 @@ fn pick_first(app: &mut App, t: Ev, c: &mut Ctx, svc: Svc, kind: Kind, skip: usi
 
 /// Counts of result buttons the frame shows: [YouTube Music, Spotify].
 const HITS_PROBE: &str = "[document.querySelectorAll('.col[data-svc=ytm] .hit').length, document.querySelectorAll('.col[data-svc=spotify] .hit').length]";
+/// Titles of the results the frame marks explicit, per service.
+const EXPLICIT_PROBE: &str = "['ytm','spotify'].map(function(s){return Array.prototype.map.call(document.querySelectorAll('.col[data-svc='+s+'] .hit'), function(b){return b.querySelector('.e') ? b.querySelector('.t').textContent : null}).filter(Boolean)})";
+/// Types into the frame's search box the way a person does (no Enter).
+fn type_query(app: &App, q: &str) {
+    let js = format!("(function(){{var q=document.getElementById('q');q.focus();q.value={};q.dispatchEvent(new Event('input',{{bubbles:true}}))}})()", serde_json::to_string(q).unwrap());
+    let _ = app.frame.evaluate_script(&js);
+}
 /// The YouTube Music stand-in's page and search count; both reset if the page reloads.
 const YTM_PAGE_PROBE: &str = "[window.__fixture.state().page, window.__fixture.state().searches]";
 
@@ -384,7 +400,7 @@ fn steps() -> Vec<Step> {
                 let (y, s) = (kinds(a, Svc::Ytm), kinds(a, Svc::Spotify));
                 let titled = Svc::ALL.into_iter().all(|sv| hits(a, sv).iter().all(|h| h.title.starts_with("fixture ")));
                 ok_if(y == ["song", "song", "video", "album", "artist"] && s == ["song", "song", "song", "album"] && titled, || {
-                    format!("ytm={:?} spotify={:?}", a.search.side(Svc::Ytm), a.search.side(Svc::Spotify))
+                    sides(a)
                 })
             },
         },
@@ -395,18 +411,52 @@ fn steps() -> Vec<Step> {
             check: |a, c, ms| probe_until(&a.frame, a, c, ms, "hits", HITS_PROBE, "[5,4]"),
         },
         Step {
-            name: "a search with no results says so in both",
-            timeout_ms: 10_000,
-            action: |a, t, _| a.handle(FrameCmd::Search("nothing".into()), false, t),
+            name: "the first results show before the list has settled",
+            timeout_ms: 1_000,
+            action: nothing,
             check: |a, _, _| {
-                let empty = Svc::ALL.map(|s| a.search.side(s) == &Side::Done(Vec::new()));
-                ok_if(empty == [true, true], || format!("ytm={:?} spotify={:?}", a.search.side(Svc::Ytm), a.search.side(Svc::Spotify)))
+                let (first, done) = (a.search.took_ms(Svc::Spotify), a.search.done_ms(Svc::Spotify));
+                ok_if(matches!((first, done), (Some(f), Some(d)) if f + 300 <= d), || format!("first={first:?} settled={done:?}"))
             },
         },
         Step {
-            name: "a new search replaces the old results",
+            name: "explicit songs carry the E badge, the others do not",
+            timeout_ms: 3_000,
+            action: |a, _, _| eval_into(&a.frame, a, "explicit", EXPLICIT_PROBE),
+            check: |a, c, ms| {
+                let marked = |s| hits(a, s).iter().filter(|h| h.explicit).map(|h| h.title.clone()).collect::<Vec<_>>();
+                let want = vec!["fixture song one".to_string()];
+                ok_if(marked(Svc::Ytm) == want && marked(Svc::Spotify) == want, || format!("ytm={:?} spotify={:?}", marked(Svc::Ytm), marked(Svc::Spotify)))?;
+                probe_until(&a.frame, a, c, ms, "explicit", EXPLICIT_PROBE, r#"[["fixture song one"],["fixture song one"]]"#)
+            },
+        },
+        Step {
+            name: "typing searches without Enter; no results says so in both",
             timeout_ms: 10_000,
-            action: |a, t, _| a.handle(FrameCmd::Search("fixture".into()), false, t),
+            action: |a, _, _| type_query(a, "nothing"),
+            check: |a, _, _| {
+                let empty = Svc::ALL.map(|s| settled_empty(a, s));
+                ok_if(a.search.query() == "nothing" && empty == [true, true], || format!("query={:?} {}", a.search.query(), sides(a)))
+            },
+        },
+        Step {
+            name: "Spotify's signed-out layout is read too",
+            timeout_ms: 10_000,
+            action: |a, t, _| a.handle(FrameCmd::Search("classic fixture".into()), false, t),
+            check: |a, _, _| {
+                let s = kinds(a, Svc::Spotify);
+                let titled = hits(a, Svc::Spotify).iter().all(|h| h.title.starts_with("classic fixture "));
+                ok_if(s == ["song", "song", "song", "album"] && titled, || sides(a))
+            },
+        },
+        Step {
+            name: "typing on while a search runs: each service then searches the latest text",
+            timeout_ms: 10_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::Search("fixt".into()), false, t);
+                a.handle(FrameCmd::Search("fixtu".into()), false, t);
+                a.handle(FrameCmd::Search("fixture".into()), false, t);
+            },
             check: |a, _, _| ok_if(hits(a, Svc::Ytm).len() == 5 && hits(a, Svc::Spotify).len() == 4, || format!("{} and {}", hits(a, Svc::Ytm).len(), hits(a, Svc::Spotify).len())),
         },
         Step {
@@ -431,7 +481,7 @@ fn steps() -> Vec<Step> {
                 eval_into(a.view(Svc::Ytm), a, "ytmPage", YTM_PAGE_PROBE);
             },
             check: |a, c, ms| {
-                probe_until(a.view(Svc::Ytm), a, c, ms, "ytmPage", YTM_PAGE_PROBE, r#"["album",3]"#)?;
+                probe_until(a.view(Svc::Ytm), a, c, ms, "ytmPage", YTM_PAGE_PROBE, r#"["album",5]"#)?;
                 ok_if(!a.search.open && visible(a) == [Some(true), Some(false)], || format!("open={} {:?}", a.search.open, visible(a)))
             },
         },

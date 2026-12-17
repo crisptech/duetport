@@ -4,6 +4,9 @@
 (function () {
   const t = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const dots = (s) => s.replace(/\s*•\s*/g, ' · ');
+  // Spotify's "E" tag: an image role labelled Explicit, or a bare "E" in the subtitle.
+  const isExplicit = (el, sub) => !!(el && el.querySelector('[aria-label="Explicit" i], [title="Explicit" i]'))
+    || !!(sub && Array.from(sub.querySelectorAll('span')).some((s) => !s.children.length && t(s.textContent) === 'E'));
   const KIND = { track: 'song', album: 'album', artist: 'artist', playlist: 'playlist', show: 'podcast', episode: 'episode', audiobook: 'audiobook', user: 'profile' };
   const ENTITY = /^\/(track|album|artist|playlist|show|episode|audiobook|user)\//;
   const kindOf = (href) => { const m = ENTITY.exec(href || ''); return m ? KIND[m[1]] : 'other'; };
@@ -38,21 +41,40 @@
         try { here = decodeURIComponent(location.pathname); } catch (_) { here = location.pathname; }
         if (here !== '/search/' + q) return { state: 'loading', items: [] };
       }
+      if (main.querySelector('[data-testid="loading-page"]')) return { state: 'loading', items: [] };
       const items = [];
-      const top = main.querySelector('[data-testid="top-result-card"]');
+      // Signed in (seen 2026-12-16): one mixed list in Spotify's own order. Each row has
+      // title/subtitle parts, its entity link first, artwork and its own Play button.
+      for (const ti of main.querySelectorAll('[data-testid="title"]')) {
+        let row = ti.closest('[role="row"]');
+        for (let p = ti, i = 0; !row && p && i < 8; i++, p = p.parentElement) if (p.querySelector('[data-testid="entity-image"]')) row = p;
+        const a = row && linkOf(row);
+        const title = t(ti.textContent);
+        if (!a || !title) continue;
+        const href = a.getAttribute('href');
+        const kind = kindOf(href);
+        const sub = row.querySelector('[data-testid="subtitle"]');
+        // Artists (or a playlist's owner) are links in the subtitle; else its plain text.
+        const people = sub ? Array.from(sub.querySelectorAll('a[href^="/artist/"], a[href^="/user/"], a[href^="/show/"]')).map((x) => t(x.textContent)).filter(Boolean) : [];
+        const plain = sub ? Array.from(sub.childNodes).map((n) => t(n.textContent)).filter((s) => s && s !== 'E' && s.toLowerCase() !== kind) : [];
+        items.push({ kind, title, subtitle: dots(people.length ? people.join(', ') : plain.join(' • ')), art: imgOf(row), explicit: isExplicit(row, sub), href, a, play: row.querySelector('button[aria-label^="Play"]') });
+        if (items.length >= 18) break;
+      }
+      // Signed out: a top result card, a song list and one shelf per kind.
+      const top = items.length ? null : main.querySelector('[data-testid="top-result-card"]');
       if (top) {
         const a = linkOf(top);
         const title = t((top.querySelector('[data-encore-id="text"]') || {}).textContent);
         const by = Array.from(top.querySelectorAll('a[href^="/artist/"]')).map((x) => t(x.textContent)).filter((x) => x && x !== title);
-        if (title && a) items.push({ kind: kindOf(a.getAttribute('href')), title, subtitle: by.join(', '), art: imgOf(top), href: a.getAttribute('href'), a, play: top.querySelector('[data-testid="play-button"]') });
+        if (title && a) items.push({ kind: kindOf(a.getAttribute('href')), title, subtitle: by.join(', '), art: imgOf(top), explicit: isExplicit(top), href: a.getAttribute('href'), a, play: top.querySelector('[data-testid="play-button"]') });
       }
-      for (const row of Array.from(main.querySelectorAll('[data-testid="search-tracks-result"] [data-testid="tracklist-row"]')).slice(0, 4)) {
+      for (const row of top ? Array.from(main.querySelectorAll('[data-testid="search-tracks-result"] [data-testid="tracklist-row"]')).slice(0, 4) : []) {
         const a = row.querySelector('a[href^="/track/"]');
         if (!a) continue;
         const by = Array.from(row.querySelectorAll('a[href^="/artist/"]')).map((x) => t(x.textContent)).filter(Boolean);
-        items.push({ kind: 'song', title: t(a.textContent), subtitle: by.join(', '), art: imgOf(row), href: a.getAttribute('href'), a, play: row.querySelector('button[aria-label^="Play"], [data-testid="play-button"]') });
+        items.push({ kind: 'song', title: t(a.textContent), subtitle: by.join(', '), art: imgOf(row), explicit: isExplicit(row), href: a.getAttribute('href'), a, play: row.querySelector('button[aria-label^="Play"], [data-testid="play-button"]') });
       }
-      for (const [name, n] of SHELVES) {
+      for (const [name, n] of top ? SHELVES : []) {
         const shelf = main.querySelector('[data-testid="' + name + '-search-entity-shelf"]');
         if (!shelf) continue;
         for (const card of Array.from(shelf.querySelectorAll('[data-encore-id="card"]')).slice(0, n)) {

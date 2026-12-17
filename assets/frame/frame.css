@@ -131,6 +131,14 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .hit .txt { display: flex; flex-direction: column; min-width: 0; }
 .hit .t { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hit .s { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The services' own explicit tag: a small filled "E" before the subtitle. */
+.hit .e {
+  display: inline-block; min-width: 15px; height: 15px; margin-right: 6px; padding: 0 3px;
+  border-radius: 3px; background: var(--muted); color: var(--bg);
+  font-size: 9.5px; font-weight: 700; line-height: 15px; text-align: center; vertical-align: 1px;
+}
+/* Results for text that no longer matches what is typed (still openable). */
+.col.stale .hits { opacity: 0.55; transition: opacity 0.15s; }
 
 #settings { max-width: 640px; margin: 0 auto; padding: 28px 28px 40px; }
 #settings header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }

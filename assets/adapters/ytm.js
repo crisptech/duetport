@@ -24,7 +24,9 @@
     const href = a ? a.getAttribute('href') : '';
     let kind = KINDS[(parts[0] || '').toLowerCase()];
     if (kind) parts.shift(); else kind = kindOfHref(href);
-    return { kind, title, subtitle: parts.join(' · '), art: artOf(dataEl || el) || artOf(el), href, a };
+    // YouTube Music's "E" badge: an icon labelled Explicit in the row's (or card's) badges.
+    const explicit = [el, dataEl].some((x) => x && !!x.querySelector('ytmusic-inline-badge-renderer [aria-label="Explicit" i], .explicit-badge'));
+    return { kind, title, subtitle: parts.join(' · '), art: artOf(dataEl || el) || artOf(el), explicit, href, a };
   };
 
   return {

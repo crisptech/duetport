@@ -231,8 +231,12 @@ impl App {
                     self.page_cmd(s, "searchPoll", None);
                 }
             }
-            if self.search.check_timeouts(self.now_ms()) {
-                log("search: a service did not answer in time");
+            let (changed, sends) = self.search.check_timeouts(self.now_ms());
+            if changed {
+                if sends.is_empty() {
+                    log("search: a service did not answer in time");
+                }
+                self.send_searches(sends);
                 self.push_search();
             }
         }
@@ -242,6 +246,24 @@ impl App {
         self.last_slow_tick = Instant::now();
         if self.player.now_playing(self.now_ms()).is_some_and(|n| n.playing) {
             self.update_smtc(false);
+        }
+        #[cfg(debug_assertions)]
+        self.dev_probe();
+    }
+
+    /// Debug builds only: runs `<data>/probe-<ytm|spotify|frame>.js` in that page once and writes
+    /// the result to `probe-<name>.out.json`, for looking at a real page while adapting to it.
+    #[cfg(debug_assertions)]
+    fn dev_probe(&self) {
+        let pages = [("ytm", self.view(Svc::Ytm)), ("spotify", self.view(Svc::Spotify)), ("frame", &self.frame)];
+        for (name, view) in pages {
+            let js_path = self.settings_path.with_file_name(format!("probe-{name}.js"));
+            let Ok(js) = std::fs::read_to_string(&js_path) else { continue };
+            let _ = std::fs::remove_file(&js_path);
+            let out = js_path.with_extension("out.json");
+            let _ = view.evaluate_script_with_callback(&js, move |v| {
+                let _ = std::fs::write(&out, v);
+            });
         }
     }
 
@@ -259,17 +281,21 @@ impl App {
     }
 
     /// Runs `q` in both services. The query itself is not logged.
-    pub fn start_search(&mut self, q: String) {
+    pub fn start_search(&mut self, q: String, now: bool) {
         if !self.search.open {
             self.set_search_open(true);
         }
-        let n = q.chars().count();
-        let id = self.search.start(q.clone(), self.now_ms());
-        for s in Svc::ALL {
-            self.page_cmd(s, "search", Some(json!({ "id": id, "q": q })));
-        }
-        log(format!("search {id} started ({n} characters)"));
+        let sends = self.search.start(q, now, self.now_ms());
+        self.send_searches(sends);
         self.push_search();
+    }
+
+    /// Sends searches to the pages. Logs only the query's length, never the query.
+    fn send_searches(&self, sends: Vec<duetport_core::search::Dispatch>) {
+        for d in sends {
+            log(format!("search {} to {} ({} characters)", d.id, d.svc.key(), d.query.chars().count()));
+            self.page_cmd(d.svc, "search", Some(json!({ "id": d.id, "q": d.query })));
+        }
     }
 
     /// Opens a result in its service: closes the panel, shows that service and lets its page
@@ -280,19 +306,31 @@ impl App {
             return;
         };
         log(format!("search {id}: open {} {} in {}", hit.kind.key(), idx, svc.key()));
-        self.page_cmd(svc, "pick", Some(json!({ "id": id, "idx": idx })));
+        // The title lets the page check it still lists the same thing under that idx.
+        self.page_cmd(svc, "pick", Some(json!({ "id": id, "idx": idx, "title": hit.title })));
         self.show(svc);
     }
 
-    fn on_results(&mut self, svc: Svc, id: u32, outcome: Result<Vec<duetport_core::search::Hit>, String>) {
+    fn on_results(&mut self, svc: Svc, id: u32, outcome: Result<Vec<duetport_core::search::Hit>, String>, done: bool) {
         let summary = match &outcome {
             Ok(h) => format!("{} results", h.len()),
             Err(e) => format!("failed: {e}"),
         };
-        if self.search.answer(svc, id, outcome, self.now_ms()) {
-            log(format!("search {id}: {} {summary} in {} ms", svc.key(), self.search.took_ms(svc).unwrap_or(0)));
-            self.push_search();
+        let was_done = self.search.done_ms(svc).is_some();
+        let first = self.search.took_ms(svc).is_none();
+        if !self.search.answer(svc, id, outcome, done, self.now_ms()) {
+            return;
         }
+        // Times of this search, read before a pending one replaces it.
+        let (took, settled) = (self.search.took_ms(svc), self.search.done_ms(svc));
+        if let (Some(ms), false) = (settled, was_done) {
+            log(format!("search {id}: {} {summary} in {ms} ms (first shown at {} ms)", svc.key(), took.unwrap_or(ms)));
+        } else if first && settled.is_none() {
+            log(format!("search {id}: {} first {summary} at {} ms", svc.key(), took.unwrap_or(0)));
+        }
+        let next = self.search.take_pending(svc, self.now_ms());
+        self.send_searches(next.into_iter().collect());
+        self.push_search();
     }
 
     // ---- commands to pages ------------------------------------------------------------------
@@ -348,7 +386,7 @@ impl App {
             return;
         }
         let msg = match msg {
-            PageMsg::Results { id, outcome } => return self.on_results(svc, id, outcome),
+            PageMsg::Results { id, outcome, done } => return self.on_results(svc, id, outcome, done),
             PageMsg::SearchKey => {
                 self.show_main();
                 return self.set_search_open(true);
@@ -419,7 +457,8 @@ impl App {
                 self.push_state();
             }
             FrameCmd::SearchPanel(open) => self.set_search_open(open),
-            FrameCmd::Search(q) => self.start_search(q),
+            FrameCmd::Search(q) => self.start_search(q, false),
+            FrameCmd::SearchNow(q) => self.start_search(q, true),
             FrameCmd::Pick { svc, id, idx } => self.pick(svc, id, idx),
             FrameCmd::Mini(open) => {
                 if open {

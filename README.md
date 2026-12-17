@@ -24,9 +24,10 @@ copied: playback, ads and account limits are exactly what the services' own webs
 
 - **Both services, one window.** Switch between YouTube Music and Spotify from the sidebar. Both
   stay loaded and signed in, so switching is instant and the hidden one keeps playing.
-- **Search both at once.** One search box (Ctrl+K) runs your query in each service's own search and
-  shows both result lists side by side. Pick a song to play it, or an album, artist or playlist to
-  open it, in its own service. Playback keeps going while you search.
+- **Search both at once, as you type.** One search box (Ctrl+K) runs what you have typed so far in
+  each service's own search and shows both result lists side by side, updating as you type.
+  Explicit songs carry the services' own E mark. Pick a song to play it, or an album, artist or
+  playlist to open it, in its own service. Playback keeps going while you search.
 - **One now-playing bar** with artwork, title, artist, progress and play/pause, next and previous
   for whichever service is playing.
 - **One at a time.** Starting playback in one service pauses the other.
@@ -69,9 +70,11 @@ The installer is not code-signed yet, so Windows SmartScreen may warn the first 
 - Click **YT Music** or **Spotify** in the sidebar and sign in to each service the first time,
   in the page itself. Duetport never sees or stores your passwords.
 - The bar at the bottom always shows what is playing, whichever service is on screen.
-- **Search** (top of the sidebar, or Ctrl+K anywhere in the window): type, press Enter, then pick a
-  result. The results are what each site's own search page lists, in its own order, so they match
-  what you would see there. Esc closes search.
+- **Search** (top of the sidebar, or Ctrl+K anywhere in the window): start typing and both lists
+  follow along; no need to press Enter. Then pick a result. The results are what each site's own
+  search page lists, in its own order, so they match what you would see there. Each service shows
+  its newest results as soon as it has them, so the faster one may be a step ahead. Esc closes
+  search.
 - **Settings** (bottom of the sidebar): restyle, mute ads, close to tray, mini player on top,
   update check, and buttons to reload either service.
 - If a sign-in ends on a "There was an issue" page, click **Settings > Reload a service** and

@@ -134,27 +134,30 @@
   setTimeout(checkAccount, 2500);
 
   // ---- Search -------------------------------------------------------------------------------
-  // The host starts a search, then polls ('searchPoll') until the page lists results. Polling
-  // from the host keeps working while this page is hidden and its own timers are throttled.
+  // The host starts a search; this page sends what it lists for the query as soon as results
+  // appear (done: false) and again once the list has settled (done: true), then any later change
+  // until the next search or FOLLOW_MS (pages add a second batch late). A MutationObserver
+  // notices new results at once, even while this page is hidden and its own timers are
+  // throttled; the host also polls ('searchPoll'), which is what settles the list.
   // SVC.search(q) runs the site's own search in place; SVC.collect(q) reads what the page lists
   // for q (or what it lists now, for q = null); SVC.open(item) opens one the site's own way.
-  const sig = (r) => (r && r.state === 'empty') ? 'EMPTY' : ((r && r.items) || []).map((i) => i.kind + '|' + i.title + '|' + (i.href || '')).join('\n');
+  const SETTLE_MS = 350;
+  const FOLLOW_MS = 8000;
+  const sig = (r) => (r && r.state === 'empty') ? 'EMPTY' : ((r && r.items) || []).map((i) => i.kind + '|' + i.title + '|' + (i.href || '') + '|' + (i.art ? 1 : 0)).join(String.fromCharCode(10));
   let srch = null;
   let found = { id: 0, items: [] };
-  const finish = (items) => {
+  let watcher = null;
+  const stopWatching = () => { if (watcher) { watcher.disconnect(); watcher = null; } };
+  const send = (items, done) => {
     found = { id: srch.id, items };
-    post('results', { id: srch.id, items: items.map((it, idx) => ({ kind: it.kind, title: it.title, subtitle: it.subtitle || '', art: it.art || null, idx })) });
-    srch = null;
+    post('results', { id: srch.id, done, items: items.map((it, idx) => ({ kind: it.kind, title: it.title, subtitle: it.subtitle || '', art: it.art || null, explicit: !!it.explicit, idx })) });
+    if (done) srch.settled = true;
   };
-  const searchStart = (a) => {
-    if (!a || typeof a.q !== 'string') return;
-    let before = '';
-    try { before = sig(SVC.collect(null)); } catch (_) { before = ''; }
-    srch = { id: a.id, q: a.q, before, last: null, same: 0, at: Date.now() };
-    try { SVC.search(a.q); } catch (_) { post('results', { id: a.id, error: 'This page cannot search right now' }); srch = null; }
-  };
-  const searchPoll = () => {
+  // Reads the page; sends a changed list right away and the settled one after SETTLE_MS quiet.
+  const look = (fromPoll) => {
     if (!srch) return;
+    const now = Date.now();
+    if (srch.settled && now - srch.at > FOLLOW_MS) { srch = null; stopWatching(); return; }
     let r = null;
     try { r = SVC.collect(srch.q); } catch (_) { r = null; }
     if (!r) return;
@@ -164,14 +167,38 @@
     const s = sig(r);
     // The previous search's results (or its "no results" page) can stay up for a moment,
     // sometimes after the address already shows the new query.
-    if (s === srch.before && Date.now() - srch.at < 1500) return;
-    // Wait until two polls in a row agree, so a half-rendered page is not sent.
-    if (s === srch.last) srch.same++; else { srch.last = s; srch.same = 0; }
-    if (srch.same >= 1) finish(items);
+    if (s === srch.before && now - srch.at < 1500) return;
+    if (s !== srch.last) {
+      srch.last = s; srch.changed = now;
+      // "No results" is only sent once it holds, so a page between two lists is not taken for it.
+      if (!empty || srch.settled) send(items, srch.settled);
+      return;
+    }
+    if (fromPoll && !srch.settled && now - srch.changed >= SETTLE_MS) send(items, true);
   };
+  const searchStart = (a) => {
+    if (!a || typeof a.q !== 'string') return;
+    stopWatching();
+    let before = '';
+    try { before = sig(SVC.collect(null)); } catch (_) { before = ''; }
+    srch = { id: a.id, q: a.q, before, last: null, changed: 0, at: Date.now(), seen: 0, settled: false };
+    try { SVC.search(a.q); } catch (_) { post('results', { id: a.id, error: 'This page cannot search right now' }); srch = null; return; }
+    // Coalesce bursts of DOM changes: at most one read per 60 ms; the host's poll catches the rest.
+    watcher = new MutationObserver(() => {
+      if (!srch) return;
+      const now = Date.now();
+      if (now - srch.seen < 60) return;
+      srch.seen = now;
+      look(false);
+    });
+    watcher.observe(document.body || document.documentElement, { subtree: true, childList: true, characterData: true });
+  };
+  const searchPoll = () => look(true);
   const pickResult = (a) => {
     if (!a || a.id !== found.id) return;
-    const it = found.items[a.idx];
+    let it = found.items[a.idx];
+    // The list may have filled in since the frame drew it; find the same title again.
+    if (it && typeof a.title === 'string' && it.title !== a.title) it = found.items.find((x) => x.title === a.title);
     if (it) { try { SVC.open(it); } catch (_) { /* the page changed under us */ } }
   };
 
