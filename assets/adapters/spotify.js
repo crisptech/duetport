@@ -19,9 +19,54 @@
   // Shelves on the search page, in the order shown, and how many of each to keep.
   const SHELVES = [['artists', 2], ['albums', 3], ['playlists', 3], ['podcasts', 2], ['episodes', 2], ['audiobooks', 1]];
 
+  const TRACK = /^\/(track|episode)\/[A-Za-z0-9]{6,40}$/;
+  let playTimer = 0;
+
   return {
     adHint() {
       return !!document.querySelector('[data-testid="context-item-info-ad-title"], [data-testid="ad-link"], [data-testid="advertisement"]');
+    },
+    // Spotify offers no Skip button on free-tier ads, so there is never one to press.
+    adSkip() { return null; },
+    // The playing track from the now-playing bar: its own track link, or the album link that
+    // highlights it (`/album/..?highlight=spotify:track:<id>`).
+    link() {
+      const bar = document.querySelector('[data-testid="now-playing-widget"]') || document.querySelector('footer') || document;
+      for (const a of bar.querySelectorAll('a[href]')) {
+        const href = a.getAttribute('href') || '';
+        const path = href.split('?')[0];
+        if (TRACK.test(path)) return path;
+        const m = /[?&]highlight=spotify:(track|episode):([A-Za-z0-9]{6,40})/.exec(href);
+        if (m) return '/' + m[1] + '/' + m[2];
+      }
+      return null;
+    },
+    // Opens the track's page in place, then presses that page's own Play button.
+    play(link) {
+      if (!TRACK.test(link)) return;
+      if (location.pathname !== link) go(link);
+      clearInterval(playTimer);
+      const until = Date.now() + 10000;
+      playTimer = setInterval(() => {
+        const b = location.pathname === link && document.querySelector('main [data-testid="action-bar-row"] [data-testid="play-button"]');
+        if (b) { clearInterval(playTimer); b.click(); } else if (Date.now() > until) clearInterval(playTimer);
+      }, 250);
+    },
+    // Home's shelves: cards in the page's order, read only while on the home page.
+    picks() {
+      if (location.pathname !== '/') return [];
+      const main = document.querySelector('main');
+      if (!main) return [];
+      const out = [];
+      for (const card of main.querySelectorAll('[data-encore-id="card"]')) {
+        const a = linkOf(card);
+        const title = t((card.querySelector('[data-encore-id="cardTitle"]') || {}).textContent);
+        if (!a || !title) continue;
+        const href = a.getAttribute('href');
+        out.push({ kind: kindOf(href), title, subtitle: dots(t((card.querySelector('[data-encore-id="cardSubtitle"]') || {}).textContent)), art: imgOf(card), href, a, play: card.querySelector('[data-testid="play-button"]') });
+        if (out.length >= 12) break;
+      }
+      return out;
     },
     signedIn() {
       if (document.querySelector('[data-testid="login-button"]')) return false;
@@ -93,6 +138,7 @@
     open(it) {
       if ((it.kind === 'song' || it.kind === 'episode') && it.play && it.play.isConnected) { it.play.click(); return; }
       if (it.a && it.a.isConnected) { it.a.click(); return; }
+      if (it.href && TRACK.test(it.href)) { this.play(it.href); return; }
       if (it.href && ENTITY.test(it.href)) go(it.href);
     },
   };

@@ -9,9 +9,10 @@ use crate::{
 };
 use duetport_core::{
     ServiceConfig, Svc,
+    history::History,
     layout::main_layout,
     protocol::{self, FrameCmd, PageMsg},
-    search::Search,
+    search::{Hit, Kind, Search},
     settings::{Settings, WindowBounds},
     state::{Effect, Player},
     update,
@@ -63,7 +64,36 @@ pub struct App {
     pub last_slow_tick: Instant,
     pub fixture: bool,
     pub search: Search,
+    pub history: History,
+    pub history_path: PathBuf,
+    /// When listening time was last added up, and the position then (to notice a replay).
+    pub last_listen: Instant,
+    pub last_pos: Option<f64>,
+    pub last_history_save: Instant,
+    /// What each service's own home page shows: (read count, items).
+    pub picks: [Option<(u32, Vec<Hit>)>; 2],
+    /// A volume changed and settings.json has not been written since (saved on the slow tick).
+    pub settings_dirty: bool,
+    /// Skip ad was pressed: which service, and when (to see whether the site took the press).
+    pub skip_pressed: Option<(Svc, Instant)>,
+    /// The site ignored the press, so its view was brought up for the user to press Skip there;
+    /// where to go back to when the ad ends: `None` = Home, `Some(svc)` = that service.
+    pub skip_return: Option<(Svc, Option<Svc>)>,
+    /// A hidden page that has not played anything yet gets its media load held back by
+    /// Chromium until it is shown. While asked to play, such a page is shown at 1 x 1 px
+    /// (since when), until its media moves or WAKE_MS pass.
+    pub waking: [std::cell::Cell<Option<Instant>>; 2],
+    /// The page's media has really moved (a position past 0) since its document loaded.
+    pub media_started: [std::cell::Cell<bool>; 2],
 }
+
+/// How long after Skip ad the site's ad may still show before its view is brought up.
+const SKIP_GRACE_MS: u128 = 1200;
+/// How long a hidden page stays shown at 1 px for its player to load.
+const WAKE_MS: u128 = 3000;
+
+/// Saved at most this often while music plays (and always on quit).
+const HISTORY_SAVE_SECS: u64 = 30;
 
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -102,7 +132,10 @@ impl App {
 
     fn apply_visibility(&self) {
         for svc in Svc::ALL {
-            let _ = self.view(svc).set_visible(!self.panel_open() && svc == self.player.shown);
+            // A page that could not load stays hidden: the frame says so instead of WebView2's
+            // own error page.
+            let up = !self.panel_open() && svc == self.player.shown && !self.player.get(svc).load_failed;
+            let _ = self.view(svc).set_visible(up);
         }
         self.notify_moved();
     }
@@ -110,6 +143,10 @@ impl App {
     pub fn show(&mut self, svc: Svc) {
         self.player.shown = svc;
         self.settings_open = false;
+        // Shown for real now: give a page that was woken at 1 px its full size at once.
+        if self.waking[svc.idx()].take().is_some() {
+            self.layout();
+        }
         if self.search.open {
             self.search.open = false;
             self.push_search();
@@ -142,8 +179,13 @@ impl App {
         let o = s.as_object_mut().unwrap();
         o.insert("version".into(), json!(VERSION));
         o.insert("settingsOpen".into(), json!(self.settings_open));
-        o.insert("searchOpen".into(), json!(self.search.open));
+        o.insert("homeOpen".into(), json!(self.search.open));
         o.insert("miniOpen".into(), json!(self.mini.is_some()));
+        for svc in Svc::ALL {
+            if let Some(v) = o.get_mut(svc.key()).and_then(Value::as_object_mut) {
+                v.insert("volume".into(), json!(self.settings.volume(svc)));
+            }
+        }
         o.insert(
             "settings".into(),
             json!({
@@ -152,6 +194,7 @@ impl App {
                 "updateCheck": self.settings.update_check,
                 "closeToTray": self.settings.close_to_tray,
                 "miniOnTop": self.settings.mini_on_top,
+                "history": self.settings.history,
             }),
         );
         o.insert("update".into(), self.update.as_ref().map(|r| json!({ "version": r.version, "url": r.url })).unwrap_or(Value::Null));
@@ -221,8 +264,99 @@ impl App {
         }
     }
 
+    /// Home's data: listening history, stats and each service's home picks.
+    pub fn home_json(&self) -> Value {
+        let mut h = self.history.to_json(self.settings.history, unix_now());
+        let picks = |svc: Svc| match &self.picks[svc.idx()] {
+            Some((v, items)) => json!({
+                "id": v,
+                "items": items.iter().map(|p| json!({ "kind": p.kind.key(), "title": p.title, "subtitle": p.subtitle, "art": p.art, "idx": p.idx })).collect::<Vec<_>>(),
+            }),
+            None => json!({ "id": 0, "items": [] }),
+        };
+        h["picks"] = json!({ "ytm": picks(Svc::Ytm), "spotify": picks(Svc::Spotify) });
+        h
+    }
+
+    pub fn push_home(&self) {
+        if self.frame_ready {
+            let _ = self.frame.evaluate_script(&format!("window.dp && window.dp.home({})", self.home_json()));
+        }
+    }
+
+    /// Adds the time since the last tick to the track that owns the bar, while it plays here and
+    /// is not an ad. A new track (or the same one from the top again) starts a new play.
+    fn track_listening(&mut self) {
+        let dt = self.last_listen.elapsed().as_secs_f64();
+        self.last_listen = Instant::now();
+        if !self.settings.history {
+            return;
+        }
+        let Some(np) = self.player.now_playing(self.now_ms()) else { return };
+        let Some(t) = np.track.as_ref().filter(|t| !t.title.is_empty()) else { return };
+        if np.in_ad {
+            return;
+        }
+        let same = self.history.current().is_some_and(|c| c.svc == np.svc && c.title == t.title && c.artist == t.artist);
+        let replayed = matches!((self.last_pos, np.position), (Some(before), Some(now)) if now + 5.0 < before && now < 10.0);
+        if !same || replayed {
+            self.history.begin(np.svc, t, np.duration, unix_now());
+        }
+        self.last_pos = np.position;
+        if np.playing && self.history.listen(dt, t.link.as_deref(), np.duration) {
+            self.push_home();
+        }
+    }
+
+    pub fn save_history(&mut self) {
+        if !self.history.dirty {
+            return;
+        }
+        match self.history.save(&self.history_path) {
+            Ok(()) => self.last_history_save = Instant::now(),
+            Err(e) => log(format!("history not saved: {e}")),
+        }
+    }
+
+    /// Skip ad presses the site's own Skip button. If the ad is still on a moment later, the site
+    /// did not take a scripted press, so its view comes up and the user presses Skip there; when
+    /// the ad ends, the view they were on comes back (unless they moved on themselves).
+    fn check_skip(&mut self) {
+        if let Some((svc, _)) = self.skip_pressed.filter(|(_, at)| at.elapsed().as_millis() >= SKIP_GRACE_MS) {
+            self.skip_pressed = None;
+            if self.player.in_ad(svc) && self.player.can_skip_ad(svc) {
+                let on_screen = !self.panel_open() && self.player.shown == svc;
+                log(format!("skip ad: {} kept the ad on; showing its page to press Skip there", svc.key()));
+                if !on_screen {
+                    let back = if self.search.open { None } else { Some(self.player.shown) };
+                    self.skip_return = Some((svc, back));
+                    self.show_main();
+                    self.show(svc);
+                }
+            } else {
+                log(format!("skip ad: {} ad ended", svc.key()));
+            }
+        }
+        if let Some((svc, back)) = self.skip_return {
+            let still_there = !self.panel_open() && self.player.shown == svc;
+            if !still_there {
+                self.skip_return = None;
+            } else if !self.player.in_ad(svc) {
+                self.skip_return = None;
+                log(format!("skip ad: {} ad over, back to {}", svc.key(), back.map_or("Home", |b| b.key())));
+                match back {
+                    Some(b) => self.show(b),
+                    None => self.set_home_open(true),
+                }
+            }
+        }
+    }
+
     /// Called every 250 ms (200 ms in the self-test).
     pub fn tick(&mut self) {
+        self.check_wake();
+        self.track_listening();
+        self.check_skip();
         // While a search runs, ask the pages for their results. Asking from here keeps working
         // when a hidden page's own timers are slowed down.
         if self.search.any_searching() {
@@ -247,6 +381,13 @@ impl App {
         if self.player.now_playing(self.now_ms()).is_some_and(|n| n.playing) {
             self.update_smtc(false);
         }
+        if self.settings_dirty {
+            self.settings_dirty = false;
+            self.save_settings();
+        }
+        if self.history.dirty && self.last_history_save.elapsed().as_secs() >= HISTORY_SAVE_SECS {
+            self.save_history();
+        }
         #[cfg(debug_assertions)]
         self.dev_probe();
     }
@@ -267,9 +408,10 @@ impl App {
         }
     }
 
-    // ---- search ----------------------------------------------------------------------------
+    // ---- home and search ---------------------------------------------------------------------
 
-    pub fn set_search_open(&mut self, open: bool) {
+    /// Home holds the search box, so opening one opens the other.
+    pub fn set_home_open(&mut self, open: bool) {
         self.search.open = open;
         if open {
             self.settings_open = false;
@@ -283,7 +425,7 @@ impl App {
     /// Runs `q` in both services. The query itself is not logged.
     pub fn start_search(&mut self, q: String, now: bool) {
         if !self.search.open {
-            self.set_search_open(true);
+            self.set_home_open(true);
         }
         let sends = self.search.start(q, now, self.now_ms());
         self.send_searches(sends);
@@ -311,6 +453,37 @@ impl App {
         self.show(svc);
     }
 
+    /// Opens one of a service's home picks the site's own way. Songs start playing and Home
+    /// stays up; anything else (an album, a playlist) is shown in its service.
+    pub fn open_pick(&mut self, svc: Svc, id: u32, idx: u32) {
+        let Some((v, items)) = &self.picks[svc.idx()] else { return };
+        let Some(p) = items.iter().find(|p| p.idx == idx).filter(|_| *v == id) else {
+            log("home: picked item is no longer current");
+            return;
+        };
+        let plays = matches!(p.kind, Kind::Song | Kind::Video | Kind::Episode);
+        log(format!("home: open {} pick {idx} in {}", p.kind.key(), svc.key()));
+        self.page_cmd(svc, "openPick", Some(json!({ "v": id, "idx": idx, "title": p.title })));
+        if !plays {
+            self.show(svc);
+        }
+    }
+
+    fn on_picks(&mut self, svc: Svc, v: u32, items: Vec<Hit>) {
+        // An empty read (the page is elsewhere, or still loading) keeps the last good one.
+        if items.is_empty() {
+            return;
+        }
+        let changed = self.picks[svc.idx()].as_ref().is_none_or(|(_, old)| *old != items);
+        if changed {
+            log(format!("home: {} picks from {}", items.len(), svc.key()));
+        }
+        self.picks[svc.idx()] = Some((v, items));
+        if changed {
+            self.push_home();
+        }
+    }
+
     fn on_results(&mut self, svc: Svc, id: u32, outcome: Result<Vec<duetport_core::search::Hit>, String>, done: bool) {
         let summary = match &outcome {
             Ok(h) => format!("{} results", h.len()),
@@ -336,12 +509,46 @@ impl App {
     // ---- commands to pages ------------------------------------------------------------------
 
     pub fn page_cmd(&self, svc: Svc, cmd: &str, arg: Option<Value>) {
+        if matches!(cmd, "play" | "toggle" | "next" | "previous" | "pick" | "openPick" | "open") {
+            self.wake(svc);
+        }
         let js = format!(
             "window.__duetport && window.__duetport.cmd({}, {})",
             serde_json::to_string(cmd).unwrap(),
             arg.unwrap_or(Value::Null)
         );
         let _ = self.view(svc).evaluate_script(&js);
+    }
+
+    /// Lets a hidden page that has never played load its media: Chromium defers media loading
+    /// in a hidden page until it is shown (or has played before), so a play from Home would sit
+    /// at 0:00. The page is shown at 1 x 1 px in the content corner, which counts as shown.
+    fn wake(&self, svc: Svc) {
+        let i = svc.idx();
+        if self.media_started[i].get() || self.waking[i].get().is_some() || views::is_visible(self.view(svc)) == Some(true) {
+            return;
+        }
+        let size = self.window.inner_size();
+        let c = main_layout(size.width, size.height, self.window.scale_factor()).content;
+        let _ = self.view(svc).set_bounds(views::rect(duetport_core::layout::Rect { x: c.x, y: c.y, w: 1, h: 1 }));
+        let _ = self.view(svc).set_visible(true);
+        self.waking[i].set(Some(Instant::now()));
+        log(format!("{} page shown at 1 px so its player can load", svc.key()));
+    }
+
+    /// Puts woken pages back once their media moves, or after WAKE_MS.
+    fn check_wake(&self) {
+        for svc in Svc::ALL {
+            let i = svc.idx();
+            let Some(at) = self.waking[i].get() else { continue };
+            let started = self.media_started[i].get();
+            if started || at.elapsed().as_millis() >= WAKE_MS {
+                self.waking[i].set(None);
+                log(format!("{} page hidden again after {} ms{}", svc.key(), at.elapsed().as_millis(), if started { " (its media moved)" } else { "" }));
+                self.layout();
+                self.apply_visibility();
+            }
+        }
     }
 
     /// play/pause/toggle/next/previous, aimed at the named service, else the one that owns the
@@ -375,6 +582,22 @@ impl App {
 
     // ---- messages in ----------------------------------------------------------------------
 
+    /// A service view's navigation ended. Cancelled ones and HTTP error pages change nothing.
+    pub fn on_load(&mut self, svc: Svc, ok: bool, status: i32) {
+        let failed = Player::load_failed(ok, status);
+        if !ok && !failed {
+            return;
+        }
+        if failed {
+            log(format!("{} page did not load (web error {status})", svc.key()));
+        }
+        let fx = self.player.load_result(svc, !failed);
+        if !fx.is_empty() {
+            self.apply(fx);
+            self.apply_visibility();
+        }
+    }
+
     pub fn on_page(&mut self, svc: Svc, source: &str, body: &str) {
         if !protocol::service_source_ok(source, &self.cfgs[svc.idx()]) {
             // Ad iframes and other documents can reach the channel; ignore them.
@@ -387,12 +610,24 @@ impl App {
         }
         let msg = match msg {
             PageMsg::Results { id, outcome, done } => return self.on_results(svc, id, outcome, done),
+            PageMsg::Picks { v, items } => return self.on_picks(svc, v, items),
             PageMsg::SearchKey => {
                 self.show_main();
-                return self.set_search_open(true);
+                return self.set_home_open(true);
             }
             m => m,
         };
+        match &msg {
+            PageMsg::Ready => self.media_started[svc.idx()].set(false),
+            PageMsg::Playback { playing: true, t: Some(t), .. } if *t > 0.2 => self.media_started[svc.idx()].set(true),
+            _ => {}
+        }
+        // Ad state changes go to the log (no titles): how ads and Skip ad behave on the real sites.
+        match msg {
+            PageMsg::AdHint(on) => log(format!("{} ad hint {}", svc.key(), if on { "on" } else { "off" })),
+            PageMsg::AdSkippable(true) => log(format!("{} ad offers its Skip button", svc.key())),
+            _ => {}
+        }
         if msg == PageMsg::Ready {
             log(format!("{} page ready {} at {} ms", svc.key(), redact(source), self.now_ms()));
             if !self.ready_logged[svc.idx()] {
@@ -402,9 +637,20 @@ impl App {
             // Mute survives reloads on our side; re-apply it to the new document's view.
             let m = self.player.get(svc).muted;
             let _ = views::set_muted(self.view(svc), m);
+            // So does the volume (the new document starts at full).
+            let v = self.settings.volume(svc);
+            if v < 1.0 {
+                self.page_cmd(svc, "volume", Some(json!({ "v": v })));
+            }
         }
+        let was_failed = self.player.get(svc).load_failed;
         let fx = self.player.page(svc, msg, self.now_ms());
         self.apply(fx);
+        // A page that failed to load and then loaded (Try again) is shown again. Its own ready
+        // message can arrive before WebView2's load-finished event, so check here too.
+        if was_failed && !self.player.get(svc).load_failed {
+            self.apply_visibility();
+        }
     }
 
     pub fn on_own_page(&mut self, source: &str, body: &str, from_mini: bool, target: &EventLoopWindowTarget<UserEvent>) {
@@ -428,6 +674,7 @@ impl App {
                         self.ready_logged[2] = true;
                         log(format!("startup: frame ready at {} ms", self.now_ms()));
                     }
+                    self.push_home();
                 }
                 self.push_state();
             }
@@ -440,6 +687,19 @@ impl App {
             FrameCmd::Mute(s) => {
                 let fx = self.player.toggle_user_mute(s);
                 self.apply(fx);
+            }
+            FrameCmd::Volume { svc, v } => {
+                if self.settings.set_volume(svc, v) {
+                    let v = self.settings.volume(svc);
+                    self.page_cmd(svc, "volume", Some(json!({ "v": v })));
+                    self.settings_dirty = true;
+                }
+                // Turning the volume up on a muted service unmutes it, as on any player.
+                if v > 0.0 && self.player.get(svc).user_muted {
+                    let fx = self.player.toggle_user_mute(svc);
+                    self.apply(fx);
+                }
+                self.push_state();
             }
             FrameCmd::Home(s) => {
                 let _ = self.view(s).load_url(&self.cfgs[s.idx()].url);
@@ -456,7 +716,36 @@ impl App {
                 self.apply_visibility();
                 self.push_state();
             }
-            FrameCmd::SearchPanel(open) => self.set_search_open(open),
+            FrameCmd::HomePanel(open) => self.set_home_open(open),
+            FrameCmd::Seek(t) => {
+                if let Some(n) = self.player.now_playing(self.now_ms()).filter(|n| n.can_seek) {
+                    let t = n.duration.map_or(t, |d| t.min(d));
+                    self.page_cmd(n.svc, "seek", Some(json!({ "t": t })));
+                }
+            }
+            FrameCmd::SkipAd(s) => {
+                // Only ever on the user's click, and only when the service offers a Skip button.
+                let target = self.player.target(s);
+                if self.player.can_skip_ad(target) {
+                    log(format!("skip ad -> {} (its own Skip button)", target.key()));
+                    self.page_cmd(target, "skipAd", None);
+                    self.skip_pressed = Some((target, Instant::now()));
+                } else {
+                    log(format!("skip ad: {} offers no skip now", target.key()));
+                }
+            }
+            FrameCmd::Replay { svc, link } => {
+                log(format!("home: play a recent {} track again", svc.key()));
+                self.page_cmd(svc, "open", Some(json!({ "link": link })));
+            }
+            FrameCmd::OpenPick { svc, id, idx } => self.open_pick(svc, id, idx),
+            FrameCmd::ClearHistory => {
+                let n = self.history.len();
+                self.history.clear();
+                self.save_history();
+                log(format!("history cleared ({n} plays)"));
+                self.push_home();
+            }
             FrameCmd::Search(q) => self.start_search(q, false),
             FrameCmd::SearchNow(q) => self.start_search(q, true),
             FrameCmd::Pick { svc, id, idx } => self.pick(svc, id, idx),
@@ -508,6 +797,13 @@ impl App {
                 }
             }
             "updateCheck" => self.update_due = value && update::check_due(self.settings.last_update_check, unix_now()),
+            "history" => {
+                if !value {
+                    self.history.end();
+                    self.save_history();
+                }
+                self.push_home();
+            }
             _ => {}
         }
         self.save_settings();

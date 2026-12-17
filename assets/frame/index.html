@@ -7,20 +7,20 @@
 <link rel="stylesheet" href="frame.css">
 </head>
 <body>
-<nav id="side" aria-label="Services">
+<nav id="side" aria-label="Duetport">
   <div class="brand" title="Duetport">
-    <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><circle cx="12" cy="16" r="9" fill="#7c9cff"/><circle cx="20" cy="16" r="9" fill="#ff8a65" fill-opacity=".9"/><path d="M16 8.6a9 9 0 0 1 0 14.8a9 9 0 0 1 0-14.8z" fill="#f4f1ee"/></svg>
+    <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><circle cx="12" cy="16" r="9" fill="#ff0033"/><circle cx="20" cy="16" r="9" fill="#1ed760" fill-opacity=".9"/><path d="M16 8.6a9 9 0 0 1 0 14.8a9 9 0 0 1 0-14.8z" fill="#ffd780"/></svg>
   </div>
-  <button id="search-btn" class="tool" title="Search both (Ctrl+K)" aria-label="Search both services">
-    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 15l5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-    <span class="name">Search</span>
+  <button id="home-btn" class="tool" title="Home and search (Ctrl+K)" aria-label="Home and search">
+    <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true"><path d="M4 10.5L12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+    <span class="name">Home</span>
   </button>
-  <button class="svc" data-svc="ytm" title="YouTube Music" aria-label="Show YouTube Music"><span class="tile">Y</span><span class="name">YT Music</span><i class="dot" aria-hidden="true"></i></button>
-  <button class="svc" data-svc="spotify" title="Spotify" aria-label="Show Spotify"><span class="tile">S</span><span class="name">Spotify</span><i class="dot" aria-hidden="true"></i></button>
+  <button class="svc" data-svc="ytm" title="YouTube Music" aria-label="Show YouTube Music"><span class="disc" aria-hidden="true"></span><span class="name">YT Music</span></button>
+  <button class="svc" data-svc="spotify" title="Spotify" aria-label="Show Spotify"><span class="disc" aria-hidden="true"></span><span class="name">Spotify</span></button>
   <div class="grow"></div>
   <button id="update-btn" class="tool update" hidden title="A newer version is out">Update</button>
   <button id="mini-btn" class="tool" title="Mini player" aria-label="Mini player">
-    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="11" y="11" width="8" height="6" rx="1" fill="currentColor"/></svg>
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="11" y="11" width="8" height="6" rx="1.2" fill="currentColor"/></svg>
     <span class="name">Mini</span>
   </button>
   <button id="settings-btn" class="tool" title="Settings" aria-label="Settings">
@@ -30,59 +30,153 @@
 </nav>
 
 <main id="content">
-  <div id="placeholder"><div class="spinner" aria-hidden="true"></div><p id="placeholder-text">Loading</p></div>
+  <div id="placeholder"><div class="spinner" aria-hidden="true"></div><p id="placeholder-text" role="status">Loading</p><button id="retry" class="ghost" type="button" hidden>Try again</button></div>
 
-  <section id="search" hidden aria-label="Search both services">
-    <form id="search-form" role="search" autocomplete="off">
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 15l5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      <input id="q" type="search" placeholder="Search YouTube Music and Spotify" maxlength="200" spellcheck="false" aria-label="Search both services">
-      <button id="search-go" type="submit" class="go">Search</button>
-      <button id="search-close" type="button" class="ghost">Close</button>
-    </form>
-    <p id="search-hint" class="hint">Start typing to search both. Results update as you type and come from each service's own search; pick one to open it there.</p>
-    <div class="cols">
-      <div class="col" data-svc="ytm"><h2><span class="tile">Y</span>YouTube Music<small class="status"></small></h2><ol class="hits"></ol></div>
-      <div class="col" data-svc="spotify"><h2><span class="tile">S</span>Spotify<small class="status"></small></h2><ol class="hits"></ol></div>
+  <section id="home" hidden aria-label="Home and search">
+    <div id="scroll" class="scroll">
+      <div class="wrap">
+        <h1 class="sr-only">Home</h1>
+        <div class="searchbar">
+          <form id="search-form" role="search" autocomplete="off">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15 15l5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <input id="q" type="search" placeholder="Search YouTube Music and Spotify" maxlength="200" spellcheck="false" aria-label="Search both services" aria-controls="results">
+            <kbd aria-hidden="true">Ctrl K</kbd>
+          </form>
+        </div>
+
+        <div id="home-body">
+          <div class="decks">
+            <article class="deck" data-svc="ytm">
+              <button class="deck-open" type="button" aria-label="Show YouTube Music">
+                <span class="deck-art"><img alt="" hidden><span class="disc" aria-hidden="true"></span></span>
+                <span class="deck-txt"><span class="deck-svc">YouTube Music <i class="eq" aria-hidden="true"><b></b><b></b><b></b></i></span><span class="deck-title">Nothing playing yet</span><span class="deck-sub">Loading</span></span>
+              </button>
+              <button class="deck-retry ghost" type="button" hidden>Try again</button>
+              <button class="deck-play round" type="button" aria-label="Play YouTube Music"><svg class="i-play" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg><svg class="i-pause" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg></button>
+            </article>
+            <article class="deck" data-svc="spotify">
+              <button class="deck-open" type="button" aria-label="Show Spotify">
+                <span class="deck-art"><img alt="" hidden><span class="disc" aria-hidden="true"></span></span>
+                <span class="deck-txt"><span class="deck-svc">Spotify <i class="eq" aria-hidden="true"><b></b><b></b><b></b></i></span><span class="deck-title">Nothing playing yet</span><span class="deck-sub">Loading</span></span>
+              </button>
+              <button class="deck-retry ghost" type="button" hidden>Try again</button>
+              <button class="deck-play round" type="button" aria-label="Play Spotify"><svg class="i-play" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg><svg class="i-pause" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg></button>
+            </article>
+          </div>
+
+          <section class="shelf" id="recent-shelf" aria-labelledby="recent-h">
+            <header><h2 id="recent-h">Jump back in</h2></header>
+            <div class="chipgrid" id="recent"></div>
+            <p class="empty" id="recent-empty">Songs you play in either service show up here, so you can start them again with one click.</p>
+          </section>
+
+          <section class="shelf" id="week-shelf" aria-labelledby="week-h">
+            <header>
+              <h2 id="week-h">Your listening</h2>
+              <div class="seg" role="radiogroup" aria-label="Time range">
+                <button type="button" role="radio" data-range="week" aria-checked="true">This week</button>
+                <button type="button" role="radio" data-range="all" aria-checked="false">All time</button>
+              </div>
+            </header>
+            <div class="stats card">
+              <div class="total"><b id="st-total">0 min</b><span id="st-plays">No plays yet</span></div>
+              <div class="duet" aria-hidden="true"><i data-svc="ytm"></i><i data-svc="spotify"></i></div>
+              <div class="split"><span data-svc="ytm"><i class="dot"></i>YouTube Music <b id="st-ytm">0%</b></span><span data-svc="spotify"><i class="dot"></i>Spotify <b id="st-spotify">0%</b></span></div>
+              <div class="tops">
+                <div><h3>Top artists</h3><ol id="st-artists"></ol></div>
+                <div><h3>Top songs</h3><ol id="st-songs"></ol></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="shelf picks" data-picks="ytm" aria-labelledby="picks-ytm-h" hidden>
+            <header><h2 id="picks-ytm-h" data-svc="ytm"><span class="disc" aria-hidden="true"></span>From your YouTube Music home</h2></header>
+            <div class="tiles"></div>
+          </section>
+          <section class="shelf picks" data-picks="spotify" aria-labelledby="picks-spotify-h" hidden>
+            <header><h2 id="picks-spotify-h" data-svc="spotify"><span class="disc" aria-hidden="true"></span>From your Spotify home</h2></header>
+            <div class="tiles"></div>
+          </section>
+          <p class="note" id="history-off" hidden>Listening history is off, so nothing is recorded. Turn it on in Settings.</p>
+        </div>
+
+        <div id="results" hidden>
+          <div class="chips" role="radiogroup" aria-label="Show">
+            <button type="button" role="radio" data-filter="all" aria-checked="true">All</button>
+            <button type="button" role="radio" data-filter="songs" aria-checked="false">Songs</button>
+            <button type="button" role="radio" data-filter="albums" aria-checked="false">Albums</button>
+            <button type="button" role="radio" data-filter="artists" aria-checked="false">Artists</button>
+            <button type="button" role="radio" data-filter="playlists" aria-checked="false">Playlists</button>
+            <button type="button" role="radio" data-filter="podcasts" aria-checked="false">Podcasts</button>
+          </div>
+          <div class="cols">
+            <div class="col" data-svc="ytm"><h2><span class="disc" aria-hidden="true"></span>YouTube Music<small class="status"></small></h2><ol class="hits"></ol><p class="none" hidden></p></div>
+            <div class="col" data-svc="spotify"><h2><span class="disc" aria-hidden="true"></span>Spotify<small class="status"></small></h2><ol class="hits"></ol><p class="none" hidden></p></div>
+          </div>
+          <p class="hint">Results come from each service's own search and follow what you type. Arrow keys move through them; Enter opens one.</p>
+        </div>
+      </div>
     </div>
   </section>
 
   <section id="settings" hidden aria-label="Settings">
-    <header><h1>Settings</h1><button id="settings-close" class="ghost">Done</button></header>
-    <label class="row"><span><b>Restyle pages</b><small>A light touch on each service's page: thin scrollbars, rounded artwork, clearer focus rings.</small></span><input type="checkbox" data-setting="theme"></label>
-    <label class="row"><span><b>Mute ads</b><small>Mutes a service while it plays an ad. The ad still plays; nothing is blocked or skipped. May be against the services' terms.</small></span><input type="checkbox" data-setting="adMute"></label>
-    <label class="row"><span><b>Close button hides to tray</b><small>Keep playing after closing the window. Quit from the tray icon.</small></span><input type="checkbox" data-setting="closeToTray"></label>
-    <label class="row"><span><b>Mini player stays on top</b><small>Keep the mini player above other windows.</small></span><input type="checkbox" data-setting="miniOnTop"></label>
-    <label class="row"><span><b>Check for updates</b><small>Once a day, asks GitHub whether a newer release exists. Nothing is downloaded by itself.</small></span><input type="checkbox" data-setting="updateCheck"></label>
-    <div class="row buttons">
-      <span><b>Reload a service</b><small>Goes back to the service's home page.</small></span>
-      <span class="btns"><button class="ghost" data-home="ytm">YouTube Music</button><button class="ghost" data-home="spotify">Spotify</button></span>
+    <div class="scroll">
+      <div class="wrap narrow">
+        <header class="settings-head"><h1>Settings</h1><button id="settings-close" class="ghost">Done</button></header>
+        <label class="row"><span><b>Restyle pages</b><small>A light touch on each service's page: thin scrollbars, clearer focus rings.</small></span><input type="checkbox" data-setting="theme"></label>
+        <label class="row"><span><b>Mute ads</b><small>Mutes a service while it plays an ad. The ad still plays. Duetport never skips or blocks an ad by itself. Skip ad shows only when YouTube offers its own Skip button, and brings that button to you. May be against the services' terms.</small></span><input type="checkbox" data-setting="adMute"></label>
+        <label class="row"><span><b>Listening history</b><small>Remembers what you play, for Jump back in and Your listening on Home. Kept only on this PC, never sent anywhere.</small></span><input type="checkbox" data-setting="history"></label>
+        <div class="row buttons">
+          <span><b>Clear listening history</b><small id="history-count">Deletes every play Duetport has recorded.</small></span>
+          <span class="btns"><button class="ghost" id="clear-history">Clear</button></span>
+        </div>
+        <label class="row"><span><b>Close button hides to tray</b><small>Keep playing after closing the window. Quit from the tray icon.</small></span><input type="checkbox" data-setting="closeToTray"></label>
+        <label class="row"><span><b>Mini player stays on top</b><small>Keep the mini player above other windows.</small></span><input type="checkbox" data-setting="miniOnTop"></label>
+        <label class="row"><span><b>Check for updates</b><small>Once a day, asks GitHub whether a newer release exists. Nothing is downloaded by itself.</small></span><input type="checkbox" data-setting="updateCheck"></label>
+        <div class="row buttons">
+          <span><b>Reload a service</b><small>Goes back to the service's home page.</small></span>
+          <span class="btns"><button class="ghost" data-home="ytm">YouTube Music</button><button class="ghost" data-home="spotify">Spotify</button></span>
+        </div>
+        <p class="about">Duetport <span id="version"></span>. Free and open source (MIT). Unofficial: not affiliated with, endorsed or sponsored by Spotify or YouTube. You sign in to each service yourself; Duetport never sees your passwords.</p>
+      </div>
     </div>
-    <p class="about">Duetport <span id="version"></span>. Free and open source (MIT). Unofficial: not affiliated with, endorsed or sponsored by Spotify or YouTube. You sign in to each service yourself; Duetport never sees your passwords.</p>
   </section>
 </main>
 
 <footer id="bar">
-  <div class="np">
-    <div class="art"><img id="art" alt="" hidden></div>
-    <div class="txt"><div id="title">Nothing playing</div><div id="sub">Pick a service on the left</div></div>
-    <span id="ad-badge" class="badge" hidden>Ad</span>
-  </div>
-  <div class="transport">
-    <div class="buttons">
-      <button id="prev" class="round" title="Previous"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M6 5h2v14H6zm3.5 7L18 5.5v13z"/></svg></button>
-      <button id="play" class="round big" title="Play">
-        <svg id="ico-play" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
-        <svg id="ico-pause" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" hidden><path fill="currentColor" d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>
-      </button>
-      <button id="next" class="round" title="Next"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M16 5h2v14h-2zM6 5.5L14.5 12L6 18.5z"/></svg></button>
+  <div class="dock" id="dock">
+    <div class="glow" aria-hidden="true"><img id="dock-bg" alt="" hidden></div>
+    <div class="np">
+      <div class="art"><img id="art" alt="" hidden><span class="disc" aria-hidden="true"></span></div>
+      <div class="txt"><div id="title">Nothing playing</div><div id="sub">Pick a service on the left</div></div>
+      <span id="ad-badge" class="badge" hidden>Ad</span>
+      <button id="skip-ad" class="skip" type="button" hidden title="Skip with YouTube's own Skip button">Skip ad
+        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M5 5.5L13.5 12L5 18.5zM14 5.5L22.5 12L14 18.5z" transform="translate(-1.5 0)"/></svg></button>
     </div>
-    <div class="progress"><span id="pos">0:00</span><div class="track"><div id="fill"></div></div><span id="dur">0:00</span></div>
-  </div>
-  <div class="mutes">
-    <button class="mute" data-svc="ytm" title="Mute YouTube Music" aria-label="Mute YouTube Music"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 9h4l5-4v14l-5-4H4z"/><path class="waves" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" stroke-width="1.6" fill="none"/><path class="cross" d="M16 9l5 6M21 9l-5 6" stroke="currentColor" stroke-width="1.8"/></svg><span>YT Music</span></button>
-    <button class="mute" data-svc="spotify" title="Mute Spotify" aria-label="Mute Spotify"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 9h4l5-4v14l-5-4H4z"/><path class="waves" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" stroke-width="1.6" fill="none"/><path class="cross" d="M16 9l5 6M21 9l-5 6" stroke="currentColor" stroke-width="1.8"/></svg><span>Spotify</span></button>
+    <div class="transport">
+      <div class="buttons">
+        <button id="prev" class="round" title="Previous"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M6 5h2v14H6zm3.5 7L18 5.5v13z"/></svg></button>
+        <button id="play" class="round big" title="Play">
+          <svg id="ico-play" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+          <svg id="ico-pause" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" hidden><path fill="currentColor" d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg>
+        </button>
+        <button id="next" class="round" title="Next"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M16 5h2v14h-2zM6 5.5L14.5 12L6 18.5z"/></svg></button>
+      </div>
+      <div class="progress" id="progress"><span id="pos">0:00</span><input id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Position in the song" disabled><span id="dur"></span></div>
+    </div>
+    <div class="mutes">
+      <div class="vol" data-svc="ytm">
+        <button class="mute" data-svc="ytm" title="Mute YouTube Music" aria-label="Mute YouTube Music"><span class="disc" aria-hidden="true"></span><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 9h4l5-4v14l-5-4H4z"/><path class="w1" d="M16 9a4 4 0 0 1 0 6" stroke="currentColor" stroke-width="1.6" fill="none"/><path class="w2" d="M18.5 6.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" stroke-width="1.6" fill="none"/><path class="cross" d="M16 9l5 6M21 9l-5 6" stroke="currentColor" stroke-width="1.8"/></svg></button>
+        <span class="slide"><input type="range" min="0" max="100" step="1" value="100" aria-label="YouTube Music volume" title="YouTube Music volume"></span>
+      </div>
+      <div class="vol" data-svc="spotify">
+        <button class="mute" data-svc="spotify" title="Mute Spotify" aria-label="Mute Spotify"><span class="disc" aria-hidden="true"></span><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 9h4l5-4v14l-5-4H4z"/><path class="w1" d="M16 9a4 4 0 0 1 0 6" stroke="currentColor" stroke-width="1.6" fill="none"/><path class="w2" d="M18.5 6.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" stroke-width="1.6" fill="none"/><path class="cross" d="M16 9l5 6M21 9l-5 6" stroke="currentColor" stroke-width="1.8"/></svg></button>
+        <span class="slide"><input type="range" min="0" max="100" step="1" value="100" aria-label="Spotify volume" title="Spotify volume"></span>
+      </div>
+    </div>
   </div>
 </footer>
+<div id="copy-menu" class="menu" role="menu" hidden><button type="button" role="menuitem">Copy</button></div>
 <script src="frame.js"></script>
 </body>
 </html>

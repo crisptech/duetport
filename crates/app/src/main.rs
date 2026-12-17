@@ -13,7 +13,7 @@ mod winutil;
 
 use app::{App, VERSION};
 use duetport_core::{
-    ServiceConfig, Svc, browser_args::browser_args, paths::strip_verbatim, settings::Settings, state::Player, update,
+    ServiceConfig, Svc, browser_args::browser_args, history::History, paths::strip_verbatim, settings::Settings, state::Player, update,
 };
 use log::log;
 use std::{
@@ -36,6 +36,8 @@ pub enum UserEvent {
     Frame { source: String, body: String },
     Mini { source: String, body: String },
     Page { svc: Svc, source: String, body: String },
+    /// A service view's top-level navigation ended (`status`: WebView2's web error status).
+    Load { svc: Svc, ok: bool, status: i32 },
     Smtc(&'static str),
     Menu(tray_icon::menu::MenuId),
     TrayClick,
@@ -161,6 +163,9 @@ fn main() {
     let settings_path = data.join("settings.json");
     let (settings, note) = Settings::load(&settings_path);
     log(format!("settings: {note:?}"));
+    let history_path = data.join("history.json");
+    let (history, note) = History::load(&history_path);
+    log(format!("history: {note:?}, {} plays", history.len()));
 
     let cfgs = if args.fixture { Svc::ALL.map(ServiceConfig::fixture) } else { Svc::ALL.map(ServiceConfig::real) };
     let shown = Svc::from_key(&settings.last_service).unwrap_or(Svc::Ytm);
@@ -191,6 +196,9 @@ fn main() {
     let env = frame.environment();
     let build = |svc: Svc| views::build_service(&window, env.clone(), &cfgs[svc.idx()], settings.theme, args.fixture, &proxy).expect("service view");
     let service_views = [build(Svc::Ytm), build(Svc::Spotify)];
+    for svc in Svc::ALL {
+        views::watch_loads(&service_views[svc.idx()], svc, &proxy);
+    }
     log(format!("profile {}", if args.profile.is_some() { "custom" } else { "default" }));
 
     let p = Mutex::new(proxy.clone());
@@ -254,9 +262,22 @@ fn main() {
         last_slow_tick: Instant::now(),
         fixture: args.fixture,
         search: Default::default(),
+        history,
+        history_path,
+        last_listen: Instant::now(),
+        last_pos: None,
+        last_history_save: Instant::now(),
+        picks: [None, None],
+        settings_dirty: false,
+        waking: Default::default(),
+        media_started: Default::default(),
+        skip_pressed: None,
+        skip_return: None,
     };
     app.layout();
     app.show(shown);
+    // Duetport opens on Home; the last service is one click (or Esc) away.
+    app.set_home_open(true);
     app.window.set_visible(true);
     app.notify_moved();
 
@@ -298,6 +319,7 @@ fn main() {
                 UserEvent::Frame { source, body } => app.on_own_page(&source, &body, false, target),
                 UserEvent::Mini { source, body } => app.on_own_page(&source, &body, true, target),
                 UserEvent::Page { svc, source, body } => app.on_page(svc, &source, &body),
+                UserEvent::Load { svc, ok, status } => app.on_load(svc, ok, status),
                 UserEvent::Smtc(b) => app.on_smtc(b),
                 UserEvent::Menu(id) => {
                     if let Some(a) = app.tray.as_ref().and_then(|t| t.action(&id)) {
@@ -323,6 +345,7 @@ fn main() {
             Event::LoopDestroyed => {
                 app.remember_bounds();
                 app.save_settings();
+                app.save_history();
                 log(format!("exit {exit_code}"));
                 app.mini.take();
                 ctx.take();
@@ -332,6 +355,7 @@ fn main() {
         if app.quit {
             app.remember_bounds();
             app.save_settings();
+            app.save_history();
             *control_flow = ControlFlow::ExitWithCode(exit_code);
         }
     });

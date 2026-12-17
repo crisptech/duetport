@@ -6,3 +6,9 @@ h1 { margin: 0 0 8px; font-size: 30px; }
 #art { width: 96px; height: 96px; border-radius: 8px; }
 button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid #3a3a46; background: #2a2a34; color: inherit; cursor: pointer; }
 .ad-showing #now { outline: 2px solid #ffcf7a; }
+/* Home shelves and result rows: small tiles, like the real sites' cards. */
+#results img { width: 72px; height: 72px; border-radius: 6px; display: block; }
+ytmusic-carousel-shelf-renderer, section[aria-label] { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0; }
+ytmusic-two-row-item-renderer, [data-encore-id="card"] { display: block; font-size: 12px; }
+#results a { color: inherit; }
+#now [data-testid="now-playing-widget"] a { color: #9d9cab; font-size: 12px; }

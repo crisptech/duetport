@@ -1,13 +1,12 @@
-//! The settings file: `settings.json` next to the web view profile.
-//!
-//! Saving writes a temporary file, flushes it to disk and renames it over the old one, so a crash
-//! or power cut mid-save leaves either the old file or the new one, never half of each. A file we
-//! cannot read is moved aside to `settings.json.bad` (not deleted) and defaults are used.
+//! The settings file: `settings.json` next to the web view profile. Saved atomically; a file we
+//! cannot read is moved aside to `settings.json.bad` (not deleted) and defaults are used (see
+//! `store`).
 
+use crate::store;
+use crate::svc::Svc;
+pub use crate::store::LoadNote;
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -22,6 +21,11 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Keep the mini player above other windows.
     pub mini_on_top: bool,
+    /// Record what plays, for Home's "Jump back in" and "Your listening". Kept on this PC only.
+    pub history: bool,
+    /// Duetport's own volume for each service, 0 to 1, on top of the site's own slider.
+    pub ytm_volume: f64,
+    pub spotify_volume: f64,
     /// The service on screen when the app last closed: "ytm" or "spotify".
     pub last_service: String,
     /// Unix seconds of the last update check.
@@ -47,6 +51,9 @@ impl Default for Settings {
             update_check: true,
             close_to_tray: false,
             mini_on_top: true,
+            history: true,
+            ytm_volume: 1.0,
+            spotify_volume: 1.0,
             last_service: "ytm".into(),
             last_update_check: None,
             window: None,
@@ -54,14 +61,6 @@ impl Default for Settings {
     }
 }
 
-/// What happened when loading, for the log.
-#[derive(Debug, PartialEq, Eq)]
-pub enum LoadNote {
-    Loaded,
-    Missing,
-    /// Unreadable; moved to the given path.
-    MovedAside(PathBuf),
-}
 
 impl Settings {
     /// Sets a boolean by the name the frame uses. Returns false for unknown names.
@@ -72,27 +71,39 @@ impl Settings {
             "updateCheck" => self.update_check = value,
             "closeToTray" => self.close_to_tray = value,
             "miniOnTop" => self.mini_on_top = value,
+            "history" => self.history = value,
             _ => return false,
         }
         true
     }
 
     pub fn load(path: &Path) -> (Settings, LoadNote) {
-        let bytes = match fs::read(path) {
-            Ok(b) => b,
-            Err(_) => return (Settings::default(), LoadNote::Missing),
-        };
-        match serde_json::from_slice::<Settings>(&bytes) {
-            Ok(s) => (s.sanitized(), LoadNote::Loaded),
-            Err(_) => {
-                let bad = path.with_extension("json.bad");
-                let _ = fs::rename(path, &bad);
-                (Settings::default(), LoadNote::MovedAside(bad))
-            }
+        let (s, note) = store::load::<Settings>(path);
+        (s.map(Settings::sanitized).unwrap_or_default(), note)
+    }
+
+    pub fn volume(&self, svc: Svc) -> f64 {
+        match svc {
+            Svc::Ytm => self.ytm_volume,
+            Svc::Spotify => self.spotify_volume,
         }
     }
 
+    /// Sets a service's volume, kept within 0 to 1. Returns whether it changed.
+    pub fn set_volume(&mut self, svc: Svc, v: f64) -> bool {
+        let v = clamp_volume(v);
+        let slot = match svc {
+            Svc::Ytm => &mut self.ytm_volume,
+            Svc::Spotify => &mut self.spotify_volume,
+        };
+        let changed = *slot != v;
+        *slot = v;
+        changed
+    }
+
     fn sanitized(mut self) -> Settings {
+        self.ytm_volume = clamp_volume(self.ytm_volume);
+        self.spotify_volume = clamp_volume(self.spotify_volume);
         if !matches!(self.last_service.as_str(), "ytm" | "spotify") {
             self.last_service = "ytm".into();
         }
@@ -105,23 +116,41 @@ impl Settings {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        let json = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        {
-            let mut f = fs::File::create(&tmp)?;
-            f.write_all(&json)?;
-            f.sync_all()?;
-        }
-        fs::rename(&tmp, path)
+        store::save(path, self, true)
     }
+}
+
+/// 0 to 1 in steps of 1%; anything unreadable means full volume.
+fn clamp_volume(v: f64) -> f64 {
+    if v.is_finite() { (v.clamp(0.0, 1.0) * 100.0).round() / 100.0 } else { 1.0 }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn volumes_default_to_full_and_stay_in_range() {
+        let mut s = Settings::default();
+        assert_eq!((s.volume(Svc::Ytm), s.volume(Svc::Spotify)), (1.0, 1.0));
+        assert!(s.set_volume(Svc::Spotify, 0.333));
+        assert_eq!(s.volume(Svc::Spotify), 0.33);
+        assert_eq!(s.volume(Svc::Ytm), 1.0, "the other service is untouched");
+        assert!(!s.set_volume(Svc::Spotify, 0.33), "same value: no change");
+        s.set_volume(Svc::Ytm, 7.0);
+        assert_eq!(s.volume(Svc::Ytm), 1.0);
+        s.set_volume(Svc::Ytm, -1.0);
+        assert_eq!(s.volume(Svc::Ytm), 0.0);
+        s.set_volume(Svc::Ytm, f64::NAN);
+        assert_eq!(s.volume(Svc::Ytm), 1.0);
+
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        fs::write(&p, br#"{"ytmVolume": 4.5, "spotifyVolume": 0.4}"#).unwrap();
+        let (s, _) = Settings::load(&p);
+        assert_eq!((s.ytm_volume, s.spotify_volume), (1.0, 0.4), "out-of-range file value clamped");
+    }
 
     #[test]
     fn missing_file_gives_defaults() {
@@ -196,6 +225,8 @@ mod tests {
         assert!(s.set_flag("adMute", true) && s.ad_mute);
         assert!(s.set_flag("theme", false) && !s.theme);
         assert!(s.set_flag("closeToTray", true) && s.close_to_tray);
+        assert!(s.history, "history on by default");
+        assert!(s.set_flag("history", false) && !s.history);
         assert!(!s.set_flag("lastService", true));
     }
 }

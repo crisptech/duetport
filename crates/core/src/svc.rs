@@ -89,7 +89,8 @@ impl ServiceConfig {
     pub fn fixture(svc: Svc) -> Self {
         ServiceConfig {
             svc,
-            url: format!("http://fixture.localhost/service.html?svc={}", svc.key()),
+            // Served at the root like the real sites, so "on the home page" means the same thing.
+            url: format!("http://fixture.localhost/?svc={}", svc.key()),
             hosts: vec!["fixture.localhost".into()],
             popup_hosts: vec![],
             https_only: false,

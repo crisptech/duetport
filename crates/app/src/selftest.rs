@@ -57,6 +57,31 @@ fn fixture_ad(app: &App, s: Svc, secs: u32) {
     let _ = app.view(s).evaluate_script(&format!("window.__fixture && window.__fixture.ad({secs})"));
 }
 
+/// An ad whose own Skip button shows after 1.5 s (YouTube Music's kind).
+fn fixture_skippable_ad(app: &App, s: Svc, secs: u32) {
+    let _ = app.view(s).evaluate_script(&format!("window.__fixture && window.__fixture.ad({secs}, true)"));
+}
+
+/// A skippable ad whose Skip button ignores scripted presses (what YouTube's own button did).
+fn fixture_strict_ad(app: &App, s: Svc, secs: u32) {
+    let _ = app.view(s).evaluate_script(&format!("window.__fixture && window.__fixture.ad({secs}, 'strict')"));
+}
+
+/// The pick from a service's home with this title: (read id, idx).
+fn pick_of(app: &App, s: Svc, title: &str) -> Option<(u32, u32)> {
+    let (v, items) = app.picks[s.idx()].as_ref()?;
+    items.iter().find(|p| p.title == title).map(|p| (*v, p.idx))
+}
+
+fn pick_titles(app: &App, s: Svc) -> Vec<String> {
+    app.picks[s.idx()].as_ref().map(|(_, items)| items.iter().map(|p| p.title.clone()).collect()).unwrap_or_default()
+}
+
+/// Is Home's own panel open with both service views hidden?
+fn on_home(app: &App) -> bool {
+    app.search.open && visible(app) == [Some(false), Some(false)]
+}
+
 fn nothing(_: &mut App, _: Ev, _: &mut Ctx) {}
 
 /// What the bar (or mini player) shows: title, whether the pause icon is the visible one,
@@ -67,6 +92,14 @@ return [g('title').textContent, !g('ico-pause').hasAttribute('hidden') && g('ico
 
 fn bar_want(title: &str) -> String {
     serde_json::to_string(&json!([title, true, true])).unwrap()
+}
+
+/// Is the service's view exactly the content area?
+fn fills_content(a: &App, s: Svc) -> Result<(), String> {
+    let size = a.window.inner_size();
+    let want = views::rect(main_layout(size.width, size.height, a.window.scale_factor()).content);
+    let got = a.view(s).bounds().ok();
+    ok_if(got.as_ref().is_some_and(|g| g.position == want.position && g.size == want.size), || format!("{got:?} want {want:?}"))
 }
 
 fn ok_if(cond: bool, seen: impl FnOnce() -> String) -> Result<(), String> {
@@ -117,6 +150,37 @@ fn type_query(app: &App, q: &str) {
 }
 /// The YouTube Music stand-in's page and search count; both reset if the page reloads.
 const YTM_PAGE_PROBE: &str = "[window.__fixture.state().page, window.__fixture.state().searches]";
+/// Home is up with its two decks, and the picks tiles per service.
+const HOME_PROBE: &str = "[!document.getElementById('home').hidden, document.querySelectorAll('.deck').length, \
+document.querySelectorAll('.picks[data-picks=ytm] .tile').length, document.querySelectorAll('.picks[data-picks=spotify] .tile').length]";
+/// Each deck's title and whether it shows as playing.
+const DECKS_PROBE: &str = "Array.prototype.map.call(document.querySelectorAll('.deck'), function(d){return [d.querySelector('.deck-title').textContent, d.classList.contains('playing')]})";
+/// The dock's Skip ad button is showing.
+const SKIP_PROBE: &str = "!document.getElementById('skip-ad').hidden";
+/// How many boxes on Home scroll (should be one: the page itself), with results showing.
+const SCROLL_PROBE: &str = "[Array.prototype.filter.call(document.querySelectorAll('#home, #home *'), function(e){var o=getComputedStyle(e).overflowY;return o==='auto'||o==='scroll'}).length, !document.getElementById('results').hidden]";
+/// The player dock's zone height in CSS pixels.
+const DOCK_PROBE: &str = "Math.round(document.getElementById('bar').getBoundingClientRect().height)";
+/// Jump back in rows, and each service's share of listening time as shown.
+const RECENT_PROBE: &str = "[document.querySelectorAll('#recent .chip').length, document.getElementById('st-ytm').textContent !== '0%', document.getElementById('st-spotify').textContent !== '0%']";
+/// The stand-in's audio after the site sets 50%: [site %, played per mille, our level %].
+const VOLUME_PROBE: &str = "(function(){var a=document.querySelector('#player audio');a.volume=0.5;var s=window.__duetport.sound(a);return [Math.round(s.site*100),Math.round(s.played*1000),Math.round(s.level*100)]})()";
+/// The dock's volume sliders.
+const VOLUME_UI_PROBE: &str = "['ytm','spotify'].map(function(k){return document.querySelector('.vol[data-svc='+k+'] input').value})";
+/// The stand-in's audio position, in seconds.
+const MOVING_PROBE: &str = "document.querySelector('audio').currentTime";
+/// The playing stand-in's position, in whole seconds.
+const SEEK_PROBE: &str = "Math.round(document.querySelector('audio').currentTime)";
+/// Whether the dock's position bar is disabled.
+const SEEK_UI_PROBE: &str = "document.getElementById('seek').disabled";
+/// [dock inside the window, rail labels hidden].
+const SHORT_PROBE: &str = "(function(){var b=document.getElementById('bar').getBoundingClientRect();return [Math.round(b.bottom)<=innerHeight,getComputedStyle(document.querySelector('#side .name')).display==='none']})()";
+/// ArrowRight on "This week": [focused range, its aria-checked, its tabIndex, This week's tabIndex].
+const RADIO_PROBE: &str = "(function(){var q=document.getElementById('q');q.value='';q.dispatchEvent(new Event('input',{bubbles:true}));var w=document.querySelector('.seg [data-range=week]');w.click();w.focus();w.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));var f=document.activeElement;var r=[f.dataset.range,f.getAttribute('aria-checked'),f.tabIndex,w.tabIndex];w.click();return r})()";
+/// [the main area's message, whether its Try again button is hidden].
+const FAILED_PROBE: &str = "[document.getElementById('placeholder-text').textContent,document.getElementById('retry').hidden]";
+/// The Spotify stand-in's page.
+const SPOTIFY_PAGE_PROBE: &str = "window.__fixture.state().page";
 
 /// Re-runs a probe about once a second until it gives `want`.
 fn probe_until(view: &wry::WebView, a: &App, c: &Ctx, ms: u64, key: &str, js: &str, want: &str) -> Result<(), String> {
@@ -137,6 +201,46 @@ fn steps() -> Vec<Step> {
                 ok_if(a.frame_ready && a.player.get(Svc::Ytm).loaded && a.player.get(Svc::Spotify).loaded, || {
                     format!("frame={} ytm={} spotify={}", a.frame_ready, a.player.get(Svc::Ytm).loaded, a.player.get(Svc::Spotify).loaded)
                 })
+            },
+        },
+        Step {
+            name: "opens on Home: both service views hidden, two decks up",
+            timeout_ms: 5_000,
+            action: |a, _, _| eval_into(&a.frame, a, "home", HOME_PROBE),
+            check: |a, c, ms| {
+                ok_if(on_home(a), || format!("open={} {:?}", a.search.open, visible(a)))?;
+                let got = c.scripts.get("home").cloned().unwrap_or_default();
+                if !got.starts_with("[true,2,") && ms % 1000 < 200 {
+                    eval_into(&a.frame, a, "home", HOME_PROBE);
+                }
+                ok_if(got.starts_with("[true,2,"), || got)
+            },
+        },
+        Step {
+            name: "picks read from both services' own home pages and shown on Home",
+            timeout_ms: 12_000,
+            action: |a, _, _| eval_into(&a.frame, a, "home", HOME_PROBE),
+            check: |a, c, ms| {
+                let (y, s) = (pick_titles(a, Svc::Ytm), pick_titles(a, Svc::Spotify));
+                ok_if(y == ["Fixture Two", "Home album", "Fixture mix", "Test tones"] && s == ["Home album", "Daily fixture mix", "Test tones", "Fixture Two"], || format!("ytm={y:?} spotify={s:?}"))?;
+                probe_until(&a.frame, a, c, ms, "home", HOME_PROBE, "[true,2,4,4]")
+            },
+        },
+        Step {
+            name: "opening a Spotify album pick shows it in Spotify, full size at once",
+            // Without the 1 px wake undone on show, the view only fills the area after 3.2 s.
+            timeout_ms: 2_500,
+            action: |a, t, _| {
+                if let Some((id, idx)) = pick_of(a, Svc::Spotify, "Home album") {
+                    a.handle(FrameCmd::OpenPick { svc: Svc::Spotify, id, idx }, false, t);
+                }
+                eval_into(a.view(Svc::Spotify), a, "spPage", SPOTIFY_PAGE_PROBE);
+            },
+            check: |a, c, ms| {
+                ok_if(!a.search.open && visible(a) == [Some(false), Some(true)], || format!("open={} {:?}", a.search.open, visible(a)))?;
+                // Opening a pick also lets the page's player load (a 1 px wake); shown, it is full size.
+                fills_content(a, Svc::Spotify)?;
+                probe_until(a.view(Svc::Spotify), a, c, ms, "spPage", SPOTIFY_PAGE_PROBE, "\"album\"")
             },
         },
         Step {
@@ -167,12 +271,43 @@ fn steps() -> Vec<Step> {
             },
         },
         Step {
+            name: "its hidden page really plays (the audio moves, not just \"playing\"), then is hidden again",
+            timeout_ms: 8_000,
+            action: |a, _, _| eval_into(a.view(Svc::Ytm), a, "moving", MOVING_PROBE),
+            check: |a, c, ms| {
+                ok_if(a.player.shown != Svc::Ytm, || "YouTube Music is on screen; this needs it hidden".into())?;
+                let got = c.scripts.get("moving").and_then(|v| v.parse::<f64>().ok());
+                if !got.is_some_and(|t| t > 1.0) && ms % 1000 < 200 {
+                    eval_into(a.view(Svc::Ytm), a, "moving", MOVING_PROBE);
+                }
+                ok_if(got.is_some_and(|t| t > 1.0), || format!("audio at {got:?} s"))?;
+                ok_if(a.waking[Svc::Ytm.idx()].get().is_none(), || "still shown at 1 px".into())?;
+                ok_if(views::is_visible(a.view(Svc::Ytm)) == Some(false), || "left visible".into())
+            },
+        },
+        Step {
             name: "media-controls entry shows the track",
             timeout_ms: 5_000,
             action: nothing,
             check: |a, _, _| {
                 let snap = a.smtc.as_ref().map(|s| s.snapshot());
                 ok_if(snap == Some(("playing".into(), "Fixture One".into())), || format!("{snap:?}"))
+            },
+        },
+        Step {
+            name: "seek: the position bar moves YouTube Music's song to 0:20 (its page takes seeks)",
+            timeout_ms: 5_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::Seek(20.0), false, t);
+                eval_into(a.view(Svc::Ytm), a, "seek", SEEK_PROBE);
+            },
+            check: |a, c, ms| {
+                ok_if(a.player.now_playing(a.now_ms()).is_some_and(|n| n.can_seek), || "YouTube Music not seekable".into())?;
+                let got = c.scripts.get("seek").and_then(|v| v.parse::<f64>().ok());
+                if !got.is_some_and(|t| (20.0..24.0).contains(&t)) && ms % 1000 < 200 {
+                    eval_into(a.view(Svc::Ytm), a, "seek", SEEK_PROBE);
+                }
+                ok_if(got.is_some_and(|t| (20.0..24.0).contains(&t)), || format!("page at {got:?} s"))
             },
         },
         Step {
@@ -183,6 +318,15 @@ fn steps() -> Vec<Step> {
                 ok_if(a.player.get(Svc::Spotify).playing && !a.player.get(Svc::Ytm).playing && a.player.owner() == Some(Svc::Spotify), || {
                     format!("spotify={} ytm={} owner={:?}", a.player.get(Svc::Spotify).playing, a.player.get(Svc::Ytm).playing, a.player.owner())
                 })
+            },
+        },
+        Step {
+            name: "Spotify's page takes no seeks, so the position bar is not offered for it",
+            timeout_ms: 3_000,
+            action: |a, _, _| eval_into(&a.frame, a, "seekoff", SEEK_UI_PROBE),
+            check: |a, c, ms| {
+                ok_if(a.player.now_playing(a.now_ms()).is_some_and(|n| !n.can_seek), || "offered".into())?;
+                probe_until(&a.frame, a, c, ms, "seekoff", SEEK_UI_PROBE, "true")
             },
         },
         Step {
@@ -222,12 +366,50 @@ fn steps() -> Vec<Step> {
             check: |a, _, _| ok_if(!muted(a, Svc::Spotify), || "still muted".into()),
         },
         Step {
+            name: "volume: Spotify at 40% plays at 16% of the site's own level; the site reads back its own value",
+            timeout_ms: 4_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::Volume { svc: Svc::Spotify, v: 0.4 }, false, t);
+                eval_into(a.view(Svc::Spotify), a, "vol", VOLUME_PROBE);
+            },
+            check: |a, c, ms| {
+                ok_if(a.settings.volume(Svc::Spotify) == 0.4 && a.settings.volume(Svc::Ytm) == 1.0, || format!("{} {}", a.settings.ytm_volume, a.settings.spotify_volume))?;
+                // Site sets 50%: the element plays 0.5 x 0.4 x 0.4 = 8%.
+                probe_until(a.view(Svc::Spotify), a, c, ms, "vol", VOLUME_PROBE, "[50,80,40]")
+            },
+        },
+        Step {
+            name: "volume: YouTube Music is untouched, and its slider in the dock shows full",
+            timeout_ms: 4_000,
+            action: |a, _, _| {
+                eval_into(a.view(Svc::Ytm), a, "volY", VOLUME_PROBE);
+                eval_into(&a.frame, a, "volUi", VOLUME_UI_PROBE);
+            },
+            check: |a, c, ms| {
+                probe_until(a.view(Svc::Ytm), a, c, ms, "volY", VOLUME_PROBE, "[50,500,100]")?;
+                probe_until(&a.frame, a, c, ms, "volUi", VOLUME_UI_PROBE, r#"["100","40"]"#)
+            },
+        },
+        Step {
+            name: "volume: turning up a muted service unmutes it; back to full plays at the site's level",
+            timeout_ms: 4_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::Mute(Svc::Spotify), false, t);
+                a.handle(FrameCmd::Volume { svc: Svc::Spotify, v: 1.0 }, false, t);
+                eval_into(a.view(Svc::Spotify), a, "vol", VOLUME_PROBE);
+            },
+            check: |a, c, ms| {
+                ok_if(!a.player.get(Svc::Spotify).user_muted && !muted(a, Svc::Spotify), || "still muted".into())?;
+                probe_until(a.view(Svc::Spotify), a, c, ms, "vol", VOLUME_PROBE, "[50,500,100]")
+            },
+        },
+        Step {
             name: "with ad-mute off, a Spotify ad plays out loud",
             timeout_ms: 5_000,
             action: |a, _, _| fixture_ad(a, Svc::Spotify, 3),
             check: |a, _, _| {
-                ok_if(a.player.in_ad(Svc::Spotify) && !muted(a, Svc::Spotify) && a.player.get(Svc::Spotify).playing, || {
-                    format!("in_ad={} muted={}", a.player.in_ad(Svc::Spotify), muted(a, Svc::Spotify))
+                ok_if(a.player.in_ad(Svc::Spotify) && !muted(a, Svc::Spotify) && a.player.get(Svc::Spotify).playing && !a.player.can_skip_ad(Svc::Spotify), || {
+                    format!("in_ad={} muted={} skippable={}", a.player.in_ad(Svc::Spotify), muted(a, Svc::Spotify), a.player.can_skip_ad(Svc::Spotify))
                 })
             },
         },
@@ -278,6 +460,55 @@ fn steps() -> Vec<Step> {
             timeout_ms: 8_000,
             action: nothing,
             check: |a, _, _| ok_if(!a.player.in_ad(Svc::Ytm) && !muted(a, Svc::Ytm) && a.player.get(Svc::Ytm).playing, || format!("in_ad={} muted={}", a.player.in_ad(Svc::Ytm), muted(a, Svc::Ytm))),
+        },
+        Step {
+            name: "a skippable YouTube Music ad: no Skip ad during its countdown",
+            timeout_ms: 3_000,
+            action: |a, _, _| fixture_skippable_ad(a, Svc::Ytm, 20),
+            check: |a, _, _| ok_if(a.player.in_ad(Svc::Ytm) && !a.player.can_skip_ad(Svc::Ytm), || format!("in_ad={} skippable={}", a.player.in_ad(Svc::Ytm), a.player.can_skip_ad(Svc::Ytm))),
+        },
+        Step {
+            name: "Skip ad shows in the dock once YouTube Music offers its Skip button",
+            timeout_ms: 5_000,
+            action: nothing,
+            check: |a, c, ms| {
+                ok_if(a.player.can_skip_ad(Svc::Ytm) && a.player.now_playing(a.now_ms()).is_some_and(|n| n.can_skip_ad), || "not skippable yet".into())?;
+                probe_until(&a.frame, a, c, ms, "skip", SKIP_PROBE, "true")
+            },
+        },
+        Step {
+            name: "Skip ad presses YouTube Music's own Skip button: the ad ends early",
+            timeout_ms: 5_000,
+            action: |a, t, _| a.handle(FrameCmd::SkipAd(None), false, t),
+            check: |a, _, _| {
+                // The ad was 20 s long; this step gives it 5.
+                ok_if(!a.player.in_ad(Svc::Ytm) && a.player.get(Svc::Ytm).playing && !a.player.can_skip_ad(Svc::Ytm), || format!("in_ad={} playing={}", a.player.in_ad(Svc::Ytm), a.player.get(Svc::Ytm).playing))
+            },
+        },
+        Step {
+            name: "an ad that ignores a scripted press: Skip ad shows once it is skippable",
+            timeout_ms: 6_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::HomePanel(true), false, t);
+                fixture_strict_ad(a, Svc::Ytm, 8);
+            },
+            check: |a, _, _| ok_if(on_home(a) && a.player.can_skip_ad(Svc::Ytm), || format!("home={} skippable={}", on_home(a), a.player.can_skip_ad(Svc::Ytm))),
+        },
+        Step {
+            name: "Skip ad then brings YouTube Music's page up so its own Skip button can be pressed",
+            timeout_ms: 4_000,
+            action: |a, t, _| a.handle(FrameCmd::SkipAd(None), false, t),
+            check: |a, _, _| {
+                ok_if(a.player.in_ad(Svc::Ytm) && !a.search.open && visible(a) == [Some(true), Some(false)], || {
+                    format!("in_ad={} home={} {:?}", a.player.in_ad(Svc::Ytm), a.search.open, visible(a))
+                })
+            },
+        },
+        Step {
+            name: "when that ad ends, Home comes back",
+            timeout_ms: 10_000,
+            action: nothing,
+            check: |a, _, _| ok_if(!a.player.in_ad(Svc::Ytm) && on_home(a), || format!("in_ad={} home={}", a.player.in_ad(Svc::Ytm), on_home(a))),
         },
         Step {
             name: "theme switch off removes the restyle",
@@ -332,6 +563,39 @@ fn steps() -> Vec<Step> {
                 }
                 ok_if(got == want, || format!("{got} want {want}"))
             },
+        },
+        Step {
+            name: "Home decks show each service's track, the playing one marked",
+            timeout_ms: 5_000,
+            action: |a, _, _| eval_into(&a.frame, a, "decks", DECKS_PROBE),
+            check: |a, c, ms| {
+                let want = serde_json::to_string(&json!([[title(a, Svc::Ytm), true], [title(a, Svc::Spotify), false]])).unwrap();
+                probe_until(&a.frame, a, c, ms, "decks", DECKS_PROBE, &want)
+            },
+        },
+        Step {
+            name: "the player dock's zone is 96 px tall",
+            timeout_ms: 3_000,
+            action: |a, _, _| eval_into(&a.frame, a, "dock", DOCK_PROBE),
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "dock", DOCK_PROBE, "96"),
+        },
+        Step {
+            name: "the smallest window (720 x 460) keeps the whole dock inside it; the rail shows icons only",
+            timeout_ms: 5_000,
+            action: |a, _, _| {
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(720.0, 460.0));
+                eval_into(&a.frame, a, "short", SHORT_PROBE);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "short", SHORT_PROBE, "[true,true]"),
+        },
+        Step {
+            name: "back at 1280 x 820 the rail labels return",
+            timeout_ms: 5_000,
+            action: |a, _, _| {
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0));
+                eval_into(&a.frame, a, "short", SHORT_PROBE);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "short", SHORT_PROBE, "[true,false]"),
         },
         Step {
             name: "mini player opens on top",
@@ -389,7 +653,7 @@ fn steps() -> Vec<Step> {
         Step {
             name: "search panel hides the service views",
             timeout_ms: 3_000,
-            action: |a, t, _| a.handle(FrameCmd::SearchPanel(true), false, t),
+            action: |a, t, _| a.handle(FrameCmd::HomePanel(true), false, t),
             check: |a, _, _| ok_if(a.search.open && visible(a) == [Some(false), Some(false)], || format!("open={} {:?}", a.search.open, visible(a))),
         },
         Step {
@@ -440,6 +704,12 @@ fn steps() -> Vec<Step> {
             },
         },
         Step {
+            name: "results and Home scroll as one page: one scroll area, not one per list",
+            timeout_ms: 3_000,
+            action: |a, _, _| eval_into(&a.frame, a, "scroll", SCROLL_PROBE),
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "scroll", SCROLL_PROBE, "[1,true]"),
+        },
+        Step {
             name: "Spotify's signed-out layout is read too",
             timeout_ms: 10_000,
             action: |a, t, _| a.handle(FrameCmd::Search("classic fixture".into()), false, t),
@@ -476,7 +746,7 @@ fn steps() -> Vec<Step> {
             name: "picking a YouTube Music album opens its page in place, no reload",
             timeout_ms: 6_000,
             action: |a, t, c| {
-                a.handle(FrameCmd::SearchPanel(true), false, t);
+                a.handle(FrameCmd::HomePanel(true), false, t);
                 pick_first(a, t, c, Svc::Ytm, Kind::Album, 0);
                 eval_into(a.view(Svc::Ytm), a, "ytmPage", YTM_PAGE_PROBE);
             },
@@ -496,7 +766,7 @@ fn steps() -> Vec<Step> {
         Step {
             name: "closing search shows the service again",
             timeout_ms: 3_000,
-            action: |a, t, _| a.handle(FrameCmd::SearchPanel(false), false, t),
+            action: |a, t, _| a.handle(FrameCmd::HomePanel(false), false, t),
             check: |a, _, _| ok_if(!a.search.open && visible(a) == [Some(true), Some(false)], || format!("open={} {:?}", a.search.open, visible(a))),
         },
         Step {
@@ -533,11 +803,134 @@ fn steps() -> Vec<Step> {
             name: "service view fills the content area",
             timeout_ms: 3_000,
             action: nothing,
+            check: |a, _, _| fills_content(a, Svc::Spotify),
+        },
+        Step {
+            name: "a Spotify track pick opens its track page and plays; listed after 5 s",
+            timeout_ms: 14_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::HomePanel(true), false, t);
+                if let Some((id, idx)) = pick_of(a, Svc::Spotify, "Fixture Two") {
+                    a.handle(FrameCmd::OpenPick { svc: Svc::Spotify, id, idx }, false, t);
+                }
+            },
             check: |a, _, _| {
-                let size = a.window.inner_size();
-                let want = views::rect(main_layout(size.width, size.height, a.window.scale_factor()).content);
-                let got = a.view(Svc::Spotify).bounds().ok();
-                ok_if(got.as_ref().is_some_and(|g| g.position == want.position && g.size == want.size), || format!("{got:?} want {want:?}"))
+                let listed = a.history.recent(12).iter().any(|p| p.svc == Svc::Spotify && p.title == "Fixture Two" && p.link.as_deref() == Some("/track/fixture02"));
+                ok_if(on_home(a) && a.player.get(Svc::Spotify).playing && title(a, Svc::Spotify) == "Fixture Two" && listed, || {
+                    format!("home={} playing={} title={:?} listed={listed}", on_home(a), a.player.get(Svc::Spotify).playing, title(a, Svc::Spotify))
+                })
+            },
+        },
+        Step {
+            name: "a song pick plays in its service and Home stays up (page left home: its own link)",
+            timeout_ms: 8_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::HomePanel(true), false, t);
+                if let Some((id, idx)) = pick_of(a, Svc::Ytm, "Fixture Two") {
+                    a.handle(FrameCmd::OpenPick { svc: Svc::Ytm, id, idx }, false, t);
+                }
+            },
+            check: |a, _, _| {
+                ok_if(on_home(a) && a.player.get(Svc::Ytm).playing && title(a, Svc::Ytm) == "Fixture Two", || {
+                    format!("home={} playing={} title={:?}", on_home(a), a.player.get(Svc::Ytm).playing, title(a, Svc::Ytm))
+                })
+            },
+        },
+        Step {
+            name: "Jump back in lists what played in both services; Your listening splits the time",
+            timeout_ms: 8_000,
+            action: |a, _, _| eval_into(&a.frame, a, "recent", RECENT_PROBE),
+            check: |a, c, ms| {
+                let svcs: Vec<Svc> = a.history.recent(12).iter().map(|p| p.svc).collect();
+                let st = a.history.stats(0);
+                ok_if(svcs.contains(&Svc::Ytm) && svcs.contains(&Svc::Spotify) && st.per_svc[0] > 0.0 && st.per_svc[1] > 0.0, || format!("recent={svcs:?} stats={st:?}"))?;
+                let got = c.scripts.get("recent").cloned().unwrap_or_default();
+                let ok = got.starts_with('[') && !got.starts_with("[0,") && got.ends_with(",true,true]");
+                if !ok && ms % 1000 < 200 {
+                    eval_into(&a.frame, a, "recent", RECENT_PROBE);
+                }
+                ok_if(ok, || got)
+            },
+        },
+        Step {
+            name: "This week / All time: one tab stop, arrow keys move the choice",
+            timeout_ms: 3_000,
+            action: |a, _, _| eval_into(&a.frame, a, "radio", RADIO_PROBE),
+            check: |_, c, _| {
+                let got = c.scripts.get("radio").cloned().unwrap_or_default();
+                ok_if(got == r#"["all","true",0,-1]"#, || got)
+            },
+        },
+        Step {
+            name: "playing a Spotify track again from Jump back in",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                // A stand-in track with its own track page (search results have none). Spotify
+                // is paused now (YouTube Music took over), so playing again is the proof.
+                c.stash.remove("want");
+                let p = a.history.recent(12).into_iter().find(|p| p.svc == Svc::Spotify && p.link.as_deref().is_some_and(|l| l.starts_with("/track/fixture0"))).cloned();
+                if let Some(p) = p {
+                    c.stash.insert("want", p.title.clone());
+                    a.handle(FrameCmd::Replay { svc: Svc::Spotify, link: p.link.unwrap() }, false, t);
+                }
+            },
+            check: |a, c, _| {
+                let want = c.stash.get("want").cloned().unwrap_or_default();
+                ok_if(!want.is_empty() && a.player.get(Svc::Spotify).playing && title(a, Svc::Spotify) == want && on_home(a), || {
+                    format!("want={want:?} title={:?} playing={} home={}", title(a, Svc::Spotify), a.player.get(Svc::Spotify).playing, on_home(a))
+                })
+            },
+        },
+        Step {
+            name: "listening history off: nothing more is recorded",
+            timeout_ms: 9_000,
+            action: |a, _, c| {
+                a.set_setting("history", false);
+                c.stash.insert("plays", a.history.len().to_string());
+                c.stash.insert("secs", a.history.stats(0).secs.to_string());
+            },
+            check: |a, c, ms| {
+                let same = c.stash.get("plays") == Some(&a.history.len().to_string()) && c.stash.get("secs") == Some(&a.history.stats(0).secs.to_string());
+                ok_if(same && a.history.current().is_none(), || format!("plays {:?} -> {}", c.stash.get("plays"), a.history.len()))?;
+                ok_if(a.player.now_playing(a.now_ms()).is_some_and(|n| n.playing), || "nothing playing, so nothing to record".into())?;
+                ok_if(ms >= 6_000, || "still watching".into())
+            },
+        },
+        Step {
+            name: "clearing listening history empties it, on disk too",
+            timeout_ms: 3_000,
+            action: |a, t, _| {
+                a.set_setting("history", true);
+                a.handle(FrameCmd::ClearHistory, false, t);
+            },
+            check: |a, _, _| {
+                let (disk, _) = duetport_core::history::History::load(&a.history_path);
+                ok_if(a.history.is_empty() && disk.is_empty() && a.history_path.exists(), || format!("memory={} disk={}", a.history.len(), disk.len()))
+            },
+        },
+        Step {
+            name: "a service page that cannot be reached says so (not \"Loading\") and its view is hidden",
+            timeout_ms: 10_000,
+            action: |a, _, _| {
+                a.show(Svc::Ytm);
+                // Nothing listens on port 9 here: the connection is refused at once.
+                let _ = a.view(Svc::Ytm).evaluate_script("location.href = 'http://127.0.0.1:9/'");
+            },
+            check: |a, c, ms| {
+                let s = a.player.get(Svc::Ytm);
+                ok_if(s.load_failed && !s.loaded && views::is_visible(a.view(Svc::Ytm)) == Some(false), || format!("failed={} loaded={}", s.load_failed, s.loaded))?;
+                probe_until(&a.frame, a, c, ms, "failed", FAILED_PROBE, r#"["Couldn't load YouTube Music. Check your connection.",false]"#)
+            },
+        },
+        Step {
+            name: "Try again loads it again and shows it",
+            timeout_ms: 10_000,
+            action: |a, t, _| a.handle(FrameCmd::Home(Svc::Ytm), false, t),
+            check: |a, _, _| {
+                let s = a.player.get(Svc::Ytm);
+                ok_if(s.loaded && !s.load_failed && views::is_visible(a.view(Svc::Ytm)) == Some(true), || {
+                    format!("failed={} loaded={} visible={:?} shown={:?} search={} settings={}", s.load_failed, s.loaded, views::is_visible(a.view(Svc::Ytm)), a.player.shown, a.search.open, a.settings_open)
+                })
             },
         },
     ]

@@ -4,6 +4,23 @@ All notable changes to Duetport are listed here. Versions follow [Semantic Versi
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-17
+
+A new look, a Home page and Skip ad.
+
+- New look: YouTube Music is red and white and Spotify is green and black throughout, each shown as a small record that spins while it plays. The app icon is a red and a green disc that overlap in yellow. The player became a floating dock with more room (96 px instead of 72, bigger artwork, a soft glow from the artwork) tinted in the playing service's color. The mini player and settings match.
+- Home: Duetport now opens on Home, with one card per service (what it is playing and its own play button), Jump back in (songs you played lately in either service; one click plays them again and Home stays up), Your listening (time this week or all time, split by service, top 5 artists and songs) and picks read from each service's own home page.
+- Search lives at the top of Home (Ctrl+K as before) and was reworked: both result lists scroll as one page with a single slim scrollbar instead of one per list, the first result of each service is shown larger, chips filter by songs, albums, artists, playlists or podcasts, and the arrow keys move through results. Home fills the space when the box is empty.
+- Skip ad: when a YouTube Music ad shows its own Skip button, the dock and the mini player show Skip ad, so you notice it while looking at Spotify or Home. Clicking it tries YouTube's Skip button; YouTube ignores presses that do not come from you (3 of 3 real ads), so Duetport then brings up the YouTube Music page with the ad (1.25 s after the click) for you to press Skip there, and returns you to where you were when the ad ends. Duetport never skips or blocks an ad by itself, and the button only shows when YouTube offers Skip.
+- Volume for each service: hover over a service's speaker in the dock for its own volume slider (the mouse wheel works too); clicking the speaker still mutes. Duetport's level scales the site's own volume, so the site's slider keeps working, and each level is remembered. Turning up a muted service unmutes it.
+- Listening history (on by default) feeds Jump back in and Your listening. It is kept only on this PC in `history.json` (at most 5000 plays), never sent anywhere, and can be turned off or cleared in Settings.
+- Jump within a song: the dock's progress bar can be dragged (or moved with the arrow keys) for YouTube Music. Spotify's web player does not take jumps from outside, so its bar only shows progress.
+- When a service's page can't be reached, Duetport says "Couldn't load YouTube Music. Check your connection." with a Try again button (in the main area and on Home) instead of showing "Loading" forever; the dock stops showing the song from the page that is gone.
+- Easier to use: the smallest window (720 x 460) now keeps the whole dock on screen (it was cut off by 38 px), with the sidebar showing icons only; fainter text is easier to read (contrast 5.0:1, was 3.6:1); the filter chips and This week / All time move with the arrow keys; song titles, artists and stats can be selected and copied from a small right-click menu; on a touch screen the first tap on a speaker opens its volume slider; under a minute of listening shows seconds ("5 s"), with a note on when a song counts as a play. The "Good evening" greeting is gone.
+- Fixed: on a fresh start, playing a service from Home (without opening it first) could show "playing" while the song sat at 0:00, because the web engine holds back loading sound in a page that was never on screen. Duetport now lets the page load its player (the song moves 1 s per second from the first second; it stayed at 0:00 for 7 s and more before).
+
+Measured on Windows 11, WebView2 159, against 0.2.0 (median of 3 interleaved runs on the built-in test pages): startup unchanged (window ready 504 ms vs 495 ms); idle on Home 0.07% CPU vs 1.5% and 221 MB private memory vs 276 MB, because Home keeps both service pages off screen (with a service on screen, expect 0.2.0's numbers). On the real sites, search from Home shows first results in 0.8 to 1.4 s, and both services' home picks arrive within 4 to 9 s of launch. Installer 1.86 MB (0.2.0: 1.80 MB). 88 unit tests and 74 built-in self-test checks pass.
+
 ## 0.2.0 - 2026-12-16
 
 Search both services from one box.

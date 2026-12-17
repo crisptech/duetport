@@ -1,11 +1,12 @@
 //! Rectangles for the views, from the window's client size and scale.
 //!
-//! The frame view fills the window and draws the sidebar (left) and the now-playing bar
-//! (bottom). Service views sit above it, over the content area that is left.
+//! The frame view fills the window and draws the sidebar (left) and the player dock (bottom).
+//! Service views sit above it, over the content area that is left.
 
 /// Logical (96-dpi) pixels.
 pub const SIDEBAR_W: f64 = 72.0;
-pub const BAR_H: f64 = 72.0;
+/// The player dock's zone, margins included (frame.css `--bar`).
+pub const BAR_H: f64 = 96.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -44,15 +45,22 @@ mod tests {
     fn content_leaves_room_for_sidebar_and_bar() {
         let l = main_layout(1280, 800, 1.0);
         assert_eq!(l.frame, Rect { x: 0, y: 0, w: 1280, h: 800 });
-        assert_eq!(l.content, Rect { x: 72, y: 0, w: 1208, h: 728 });
+        assert_eq!(l.content, Rect { x: 72, y: 0, w: 1208, h: 704 });
     }
 
     #[test]
     fn scales_with_dpi() {
         let l = main_layout(1920, 1200, 1.5);
-        assert_eq!(l.content, Rect { x: 108, y: 0, w: 1812, h: 1092 });
+        assert_eq!(l.content, Rect { x: 108, y: 0, w: 1812, h: 1056 });
         let l = main_layout(2000, 1000, 1.25);
-        assert_eq!(l.content, Rect { x: 90, y: 0, w: 1910, h: 910 });
+        assert_eq!(l.content, Rect { x: 90, y: 0, w: 1910, h: 880 });
+    }
+
+    #[test]
+    fn bar_height_matches_the_frame_stylesheet() {
+        let css = include_str!("../../../assets/frame/frame.css");
+        assert!(css.contains(&format!("--bar: {}px;", BAR_H)), "frame.css --bar differs from BAR_H");
+        assert!(css.contains(&format!("--side: {}px;", SIDEBAR_W)), "frame.css --side differs from SIDEBAR_W");
     }
 
     #[test]

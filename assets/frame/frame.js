@@ -1,9 +1,11 @@
-// Duetport frame: sidebar, now-playing bar and settings. State comes from the host through
-// window.dp.update(state); clicks go back as small JSON commands. Text is set with textContent only.
+// Duetport frame: rail, Home (decks, history, picks, search), settings and the player dock.
+// State comes from the host through window.dp.update(state), dp.search(results) and
+// dp.home(data); clicks go back as small JSON commands. Text is set with textContent only.
 (function () {
   'use strict';
   const $ = (id) => document.getElementById(id);
   const post = (o) => { try { window.ipc.postMessage(JSON.stringify(o)); } catch (_) { /* not ready */ } };
+  const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   let S = null;
   let posAt = 0;
   let fetching = false;
@@ -14,32 +16,103 @@
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
     return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
   };
-
+  // Listening time: "40 s", "45 min", "3 h 12 min".
+  const span = (secs) => {
+    const s = Math.floor(secs || 0);
+    if (s > 0 && s < 60) return s + ' s';
+    const m = Math.floor(s / 60);
+    return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+  };
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
   const label = { ytm: 'YouTube Music', spotify: 'Spotify' };
+  const SVCS = ['ytm', 'spotify'];
 
+  // Artwork square with the service's record underneath (shown until the image loads, or if none).
+  function pic(svc, art, round) {
+    const p = make('span', 'pic' + (round ? ' round' : ''));
+    p.dataset.svc = svc;
+    p.appendChild(make('span', 'disc'));
+    if (art) { const img = make('img'); img.alt = ''; img.loading = 'lazy'; img.src = art; p.appendChild(img); }
+    return p;
+  }
+  function setImg(img, src) {
+    if (src) { if (img.getAttribute('src') !== src) img.src = src; img.hidden = false; } else { img.hidden = true; img.removeAttribute('src'); }
+  }
+
+  // ---- sound: mute and volume per service --------------------------------------------------
+  const volTouched = { ytm: 0, spotify: 0 };
+  function renderVolume(box) {
+    const k = box.dataset.svc;
+    const st = S[k];
+    const b = box.querySelector('.mute');
+    const input = box.querySelector('input');
+    // While the user drags, their slider is the truth; the state catches up a moment later.
+    const v = Date.now() - volTouched[k] < 900 ? input.value / 100 : (st.volume == null ? 1 : st.volume);
+    if (Date.now() - volTouched[k] >= 900) input.value = Math.round(v * 100);
+    input.style.setProperty('--v', Math.round(v * 100) + '%');
+    const pct = Math.round(v * 100) + '%';
+    box.classList.toggle('muted', !!st.userMuted);
+    box.classList.toggle('admuted', !st.userMuted && st.muted);
+    box.classList.toggle('silent', !!st.userMuted || (!!st.muted && !st.userMuted) || v === 0);
+    box.classList.toggle('low', v > 0 && v < 0.5);
+    b.title = (st.userMuted ? 'Unmute ' : 'Mute ') + label[k] + (!st.userMuted && st.muted ? ' (muted during an ad)' : '') + ' · volume ' + pct;
+    b.setAttribute('aria-label', b.title);
+    b.setAttribute('aria-pressed', st.userMuted ? 'true' : 'false');
+    input.title = label[k] + ' volume ' + pct;
+    input.setAttribute('aria-valuetext', pct);
+  }
+  function wireVolume(box) {
+    const k = box.dataset.svc;
+    const input = box.querySelector('input');
+    // Touch has no hover: the first tap on the speaker opens the slider instead of muting; a tap
+    // with the slider open mutes as before. A tap elsewhere closes it.
+    const speaker = box.querySelector('.mute');
+    let swallow = false;
+    speaker.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch' && !box.classList.contains('open')) { box.classList.add('open'); swallow = true; }
+    });
+    speaker.addEventListener('click', (e) => { if (swallow) { swallow = false; e.stopImmediatePropagation(); } }, true);
+    document.addEventListener('pointerdown', (e) => { if (!box.contains(e.target)) box.classList.remove('open'); });
+    let sentAt = 0;
+    let timer = 0;
+    const send = () => { clearTimeout(timer); timer = 0; sentAt = Date.now(); post({ cmd: 'volume', svc: k, v: input.value / 100 }); };
+    const changed = (final) => {
+      volTouched[k] = Date.now();
+      input.style.setProperty('--v', input.value + '%');
+      if (S) renderVolume(box);
+      // At most every 60 ms while dragging, and always the final value.
+      if (final || Date.now() - sentAt >= 60) send(); else if (!timer) timer = setTimeout(send, 60);
+    };
+    input.addEventListener('input', () => changed(false));
+    input.addEventListener('change', () => changed(true));
+    box.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      input.value = Math.max(0, Math.min(100, Number(input.value) + (e.deltaY < 0 ? 5 : -5)));
+      changed(true);
+    }, { passive: false });
+  }
+
+  // ---- state -------------------------------------------------------------------------------
   function render() {
     if (!S) return;
+    const panel = S.settingsOpen || S.homeOpen;
     document.querySelectorAll('.svc').forEach((b) => {
       const k = b.dataset.svc;
-      b.classList.toggle('active', S.shown === k && !S.settingsOpen && !S.searchOpen);
+      b.classList.toggle('active', S.shown === k && !panel);
       b.classList.toggle('playing', !!(S[k] && S[k].playing));
     });
-    document.querySelectorAll('.mute').forEach((b) => {
-      const st = S[b.dataset.svc];
-      b.classList.toggle('muted', !!st.userMuted);
-      b.classList.toggle('admuted', !st.userMuted && st.muted);
-      b.title = (st.userMuted ? 'Unmute ' : 'Mute ') + label[b.dataset.svc] + (!st.userMuted && st.muted ? ' (muted during an ad)' : '');
-      b.setAttribute('aria-label', b.title);
-      b.setAttribute('aria-pressed', st.userMuted ? 'true' : 'false');
-    });
+    document.querySelectorAll('.vol').forEach(renderVolume);
 
     const np = S.nowPlaying;
-    const art = $('art');
+    const bar = $('bar');
+    if (np) bar.dataset.svc = np.svc; else delete bar.dataset.svc;
     if (np) {
       $('title').textContent = np.title || (np.inAd ? 'Advertisement' : label[np.svc]);
       $('sub').textContent = [np.artist, 'on ' + np.label].filter(Boolean).join(' · ');
-      if (np.artwork) { if (art.getAttribute('src') !== np.artwork) art.src = np.artwork; art.hidden = false; } else { art.hidden = true; art.removeAttribute('src'); }
+      setImg($('art'), np.artwork);
+      setImg($('dock-bg'), np.artwork);
       $('ad-badge').hidden = !np.inAd;
+      $('skip-ad').hidden = !np.canSkipAd;
       // SVG elements ignore the .hidden property; only the attribute works on them.
       $('ico-play').toggleAttribute('hidden', !!np.playing);
       $('ico-pause').toggleAttribute('hidden', !np.playing);
@@ -49,20 +122,28 @@
       $('prev').disabled = !np.canPrevious;
     } else {
       $('title').textContent = 'Nothing playing';
-      $('sub').textContent = S[S.shown] && S[S.shown].loaded ? 'Play something in ' + label[S.shown] : 'Loading ' + label[S.shown];
-      art.hidden = true;
+      const sh = S[S.shown];
+      $('sub').textContent = sh && sh.failed ? "Couldn't load " + label[S.shown] : sh && sh.loaded ? 'Play something in either service' : 'Loading ' + label[S.shown];
+      setImg($('art'), null);
+      setImg($('dock-bg'), null);
       $('ad-badge').hidden = true;
+      $('skip-ad').hidden = true;
       $('ico-play').toggleAttribute('hidden', false); $('ico-pause').toggleAttribute('hidden', true);
       $('play').disabled = false; $('next').disabled = true; $('prev').disabled = true;
     }
     posAt = performance.now();
     tick();
 
+    renderDecks();
     $('settings').hidden = !S.settingsOpen;
     $('settings-btn').classList.toggle('active', !!S.settingsOpen);
-    setSearchOpen(!!S.searchOpen);
-    $('placeholder').hidden = !!(S.settingsOpen || S.searchOpen);
-    $('placeholder-text').textContent = 'Loading ' + label[S.shown];
+    setHomeOpen(!!S.homeOpen && !S.settingsOpen);
+    $('placeholder').hidden = !!panel;
+    // The shown service's page could not load: the app hides it and this says so.
+    const failed = !!(S[S.shown] && S[S.shown].failed);
+    $('placeholder').classList.toggle('failed', failed);
+    $('placeholder-text').textContent = failed ? "Couldn't load " + label[S.shown] + '. Check your connection.' : 'Loading ' + label[S.shown];
+    $('retry').hidden = !failed;
     document.querySelectorAll('[data-setting]').forEach((i) => { i.checked = !!S.settings[i.dataset.setting]; });
     $('version').textContent = S.version;
     const up = $('update-btn');
@@ -72,15 +153,154 @@
     if (S.updateDue && !fetching) checkUpdate();
   }
 
+  // The two decks: each service's current (or last) track and its own play button.
+  function renderDecks() {
+    document.querySelectorAll('.deck').forEach((d) => {
+      const k = d.dataset.svc;
+      const st = S[k];
+      const heard = !!(st.heard && st.title);
+      d.classList.toggle('playing', !!st.playing);
+      d.classList.toggle('idle', !heard);
+      d.querySelector('.deck-title').textContent = heard ? st.title : 'Nothing playing yet';
+      let sub;
+      d.querySelector('.deck-retry').hidden = !st.failed;
+      d.querySelector('.deck-play').hidden = !!st.failed;
+      if (st.failed) sub = "Couldn't load. Check your connection.";
+      else if (!st.loaded) sub = 'Loading';
+      else if (st.playing && st.inAd) sub = 'Ad playing';
+      else if (st.playing) sub = st.artist || 'Playing';
+      else if (heard) sub = [st.artist, 'Paused'].filter(Boolean).join(' · ');
+      else if (st.signedIn === false) sub = 'Not signed in. Open it to sign in.';
+      else sub = 'Press play, or search above';
+      d.querySelector('.deck-sub').textContent = sub;
+      setImg(d.querySelector('.deck-art img'), heard ? st.artwork : null);
+      const b = d.querySelector('.deck-play');
+      b.setAttribute('aria-label', (st.playing ? 'Pause ' : 'Play ') + label[k]);
+      b.title = b.getAttribute('aria-label');
+    });
+  }
+
+  // ---- home panel --------------------------------------------------------------------------
+  let homeShown = false;
+  function setHomeOpen(open) {
+    $('home').hidden = !open;
+    $('home-btn').classList.toggle('active', open);
+    if (open && !homeShown) { const q = $('q'); q.focus(); q.select(); }
+    homeShown = open;
+  }
+  // The body under the box: Home while nothing is typed, results once something is.
+  function showResults() {
+    const typed = $('q').value.trim() !== '';
+    $('home-body').hidden = typed;
+    $('results').hidden = !typed;
+  }
+
+  // ---- home data: history, stats, picks ----------------------------------------------------
+  let H = null;
+  let range = 'week';
+  // How many columns of at least `min` px fit in `el`.
+  const fit = (el, min, gap) => Math.max(1, Math.floor((el.clientWidth + gap) / (min + gap)));
+
+  function chip(r) {
+    const b = make('button', 'chip');
+    b.type = 'button';
+    b.dataset.svc = r.svc;
+    const txt = make('span', 'txt');
+    const s = make('span', 's');
+    if (r.explicit) { const e = make('span', 'e', 'E'); e.title = 'Explicit'; s.appendChild(e); }
+    s.appendChild(document.createTextNode(r.artist || label[r.svc]));
+    txt.append(make('span', 't', r.title), s);
+    b.append(pic(r.svc, r.art), txt, make('span', 'disc'));
+    b.title = 'Play "' + r.title + '" in ' + label[r.svc];
+    b.setAttribute('aria-label', b.title);
+    b.addEventListener('click', () => post({ cmd: 'replay', svc: r.svc, link: r.link }));
+    return b;
+  }
+
+  function tile(svc, p) {
+    const b = make('button', 'tile');
+    b.type = 'button';
+    b.dataset.svc = svc;
+    b.append(pic(svc, p.art, p.kind === 'artist'), make('span', 't', p.title), make('span', 's', p.subtitle || ''));
+    const verb = p.kind === 'song' || p.kind === 'video' ? 'Play ' : 'Open ';
+    b.title = verb + '"' + p.title + '" in ' + label[svc];
+    b.setAttribute('aria-label', b.title);
+    b.addEventListener('click', () => post({ cmd: 'openPick', svc, id: H.picks[svc].id, idx: p.idx }));
+    return b;
+  }
+
+  function renderHome() {
+    if (!H) return;
+    const on = !!H.history;
+    // Jump back in: two lines of rows.
+    const rec = $('recent');
+    const cols = fit(rec, 240, 10);
+    rec.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0, 1fr))';
+    rec.replaceChildren(...(H.recent || []).slice(0, cols * 2).map(chip));
+    $('recent-empty').hidden = !on || (H.recent || []).length > 0;
+    $('recent-shelf').hidden = !on;
+    $('week-shelf').hidden = !on;
+    $('history-off').hidden = on;
+    renderStats();
+    // Picks from each service's own home page: one row each.
+    for (const svc of SVCS) {
+      const shelf = document.querySelector('.picks[data-picks="' + svc + '"]');
+      const list = (H.picks && H.picks[svc] && H.picks[svc].items) || [];
+      shelf.hidden = !list.length;
+      if (!list.length) continue;
+      const t = shelf.querySelector('.tiles');
+      const n = fit(t, 150, 16);
+      t.style.gridTemplateColumns = 'repeat(' + n + ', minmax(0, 1fr))';
+      t.replaceChildren(...list.slice(0, n).map((p) => tile(svc, p)));
+    }
+    $('history-count').textContent = on || H.plays ? plural(H.plays || 0, 'play', 'plays') + ' recorded, kept only on this PC.' : 'Nothing recorded.';
+  }
+
+  function renderStats() {
+    const st = H && H.stats && H.stats[range];
+    if (!st) return;
+    $('st-total').textContent = span(st.secs);
+    // Time counts from 5 s of a song, a play from 30 s (or half the song), so the first
+    // seconds of listening have time but no plays yet: say that, not "nothing played".
+    const when = range === 'week' ? ' in the last 7 days' : ' in all';
+    $('st-plays').textContent = st.plays ? plural(st.plays, 'play', 'plays') + when
+      : st.secs ? 'A song counts as a play after 30 s'
+      : range === 'week' ? 'Nothing played in the last 7 days' : 'No plays yet';
+    const total = (st.ytm || 0) + (st.spotify || 0);
+    for (const svc of SVCS) {
+      const pct = total ? Math.round(((st[svc] || 0) / total) * 100) : 0;
+      $('st-' + svc).textContent = pct + '%';
+      document.querySelector('.duet i[data-svc="' + svc + '"]').style.width = (total ? ((st[svc] || 0) / total) * 100 : 0) + '%';
+    }
+    const list = (el, items, row) => {
+      el.replaceChildren(...(items.length ? items.map(row) : [make('li', 'none', 'Nothing yet')]));
+    };
+    list($('st-artists'), st.artists || [], (a) => {
+      const li = make('li');
+      li.append(make('span', 't', a.name), make('span', 'n', span(a.secs)));
+      return li;
+    });
+    list($('st-songs'), st.songs || [], (s) => {
+      const li = make('li');
+      const t = make('span', 't', s.title);
+      if (s.artist) t.appendChild(make('small', '', s.artist));
+      const d = make('i', 'dot'); d.dataset.svc = s.svc; d.title = label[s.svc];
+      li.append(t, make('span', 'n', plural(s.plays, 'play', 'plays')), d);
+      return li;
+    });
+    document.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-checked', b.dataset.range === range ? 'true' : 'false'));
+    roving(document.querySelector('.seg'));
+  }
+
   // ---- search ----------------------------------------------------------------------------------
   let R = null;
-  let searchShown = false;
-  function setSearchOpen(open) {
-    $('search').hidden = !open;
-    $('search-btn').classList.toggle('active', open);
-    if (open && !searchShown) { const q = $('q'); q.focus(); q.select(); }
-    searchShown = open;
-  }
+  let lastQuery = '';
+  let filter = 'all';
+  const FILTERS = {
+    songs: ['song', 'video'], albums: ['album'], artists: ['artist', 'profile'],
+    playlists: ['playlist'], podcasts: ['podcast', 'episode', 'audiobook'],
+  };
+  const keep = (h) => filter === 'all' || FILTERS[filter].includes(h.kind);
 
   const count = (n) => n + (n === 1 ? ' result' : ' results');
   const status = (side) => {
@@ -96,54 +316,132 @@
     }
   };
 
-  function hitButton(svc, id, h) {
-    const b = document.createElement('button');
-    b.className = 'hit';
+  const ICON_PLAY = 'M8 5v14l11-7z';
+  const ICON_OPEN = 'M9 6l6 6l-6 6';
+  function goIcon(play) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '18'); svg.setAttribute('height', '18'); svg.setAttribute('aria-hidden', 'true');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', play ? ICON_PLAY : ICON_OPEN);
+    if (play) p.setAttribute('fill', 'currentColor');
+    else { p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2.2'); p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round'); }
+    svg.appendChild(p);
+    const g = make('span', 'go');
+    g.appendChild(svg);
+    return g;
+  }
+
+  function hitButton(svc, id, h, top) {
+    const b = make('button', 'hit' + (top ? ' top' : ''));
     b.type = 'button';
-    const pic = document.createElement('span');
-    pic.className = 'pic' + (h.kind === 'artist' || h.kind === 'profile' ? ' round' : '');
-    if (h.art) { const img = document.createElement('img'); img.alt = ''; img.loading = 'lazy'; img.src = h.art; pic.appendChild(img); }
-    const txt = document.createElement('span');
-    txt.className = 'txt';
-    const t = document.createElement('span'); t.className = 't'; t.textContent = h.title;
+    b.dataset.svc = svc;
+    const round = h.kind === 'artist' || h.kind === 'profile';
+    const txt = make('span', 'txt');
     // Some services repeat the kind as the subtitle ("Artist"); say it once.
     const sub = (h.subtitle || '').split(' · ').filter((p) => p && p.toLowerCase() !== (h.label || '').toLowerCase());
-    const s = document.createElement('span'); s.className = 's';
-    if (h.explicit) { const e = document.createElement('span'); e.className = 'e'; e.textContent = 'E'; e.title = 'Explicit'; s.appendChild(e); }
+    const s = make('span', 's');
+    if (h.explicit) { const e = make('span', 'e', 'E'); e.title = 'Explicit'; s.appendChild(e); }
     s.appendChild(document.createTextNode([h.label].concat(sub).filter(Boolean).join(' · ')));
-    txt.append(t, s);
-    b.append(pic, txt);
-    const verb = h.kind === 'song' || h.kind === 'video' || h.kind === 'episode' ? 'Play ' : 'Open ';
-    b.title = verb + (h.explicit ? 'explicit ' : '') + (h.label ? h.label.toLowerCase() + ' ' : '') + '"' + h.title + '" in ' + label[svc];
+    txt.append(make('span', 't', h.title), s);
+    const play = h.kind === 'song' || h.kind === 'video' || h.kind === 'episode';
+    b.append(pic(svc, h.art, round), txt, goIcon(play));
+    b.title = (play ? 'Play ' : 'Open ') + (h.explicit ? 'explicit ' : '') + (h.label ? h.label.toLowerCase() + ' ' : '') + '"' + h.title + '" in ' + label[svc];
     b.setAttribute('aria-label', b.title);
     b.addEventListener('click', () => post({ cmd: 'pick', svc, id, idx: h.idx }));
-    const li = document.createElement('li');
+    const li = make('li');
     li.appendChild(b);
     return li;
   }
 
   function renderSearch() {
     if (!R) return;
-    if (document.activeElement !== $('q') && $('q').value !== R.query) $('q').value = R.query;
-    $('search-hint').hidden = !!R.query;
-    const now = R.query.toLowerCase();
-    document.querySelectorAll('#search .col').forEach((col) => {
+    // A search started elsewhere (Ctrl+K text, the self-test) shows its text in the box.
+    const q = $('q');
+    if (R.query !== lastQuery) {
+      lastQuery = R.query;
+      if (document.activeElement !== q && q.value.trim() === '' && R.query) { q.value = R.query; showResults(); }
+    }
+    const now = cleaned().toLowerCase();
+    let totals = { all: 0 };
+    for (const k in FILTERS) totals[k] = 0;
+    document.querySelectorAll('#results .col').forEach((col) => {
       const svc = col.dataset.svc;
       const side = R[svc];
+      for (const h of side.items) { totals.all++; for (const k in FILTERS) if (FILTERS[k].includes(h.kind)) totals[k]++; }
       col.classList.toggle('busy', side.busy || side.status === 'partial');
       col.querySelector('.status').textContent = status(side);
       col.dataset.query = side.query;
       // Results stay up while that service catches up with the typing. They are dimmed only
       // when they no longer match the start of what is typed (text was deleted or changed).
       col.classList.toggle('stale', !!side.items.length && !now.startsWith(side.query.toLowerCase()));
+      const shown = side.items.filter(keep);
       // Redraw only when the list itself changed, so artwork does not flicker.
       const hits = col.querySelector('.hits');
-      const key = side.id + ' ' + JSON.stringify(side.items);
+      const key = side.id + ' ' + filter + ' ' + JSON.stringify(side.items);
       if (hits.dataset.key !== key) {
+        const had = hits.contains(document.activeElement) ? Array.prototype.indexOf.call(hits.querySelectorAll('.hit'), document.activeElement) : -1;
         hits.dataset.key = key;
-        hits.replaceChildren(...side.items.map((h) => hitButton(svc, side.id, h)));
+        hits.replaceChildren(...shown.map((h, i) => hitButton(svc, side.id, h, i === 0 && filter === 'all')));
+        if (had >= 0) { const all = hits.querySelectorAll('.hit'); if (all.length) all[Math.min(had, all.length - 1)].focus(); }
       }
+      const none = col.querySelector('.none');
+      none.hidden = !(side.items.length && !shown.length);
+      if (!none.hidden) none.textContent = 'No ' + filter + ' in these results.';
     });
+    document.querySelectorAll('.chips button').forEach((b) => {
+      const k = b.dataset.filter;
+      let n = b.querySelector('small');
+      if (!n) { n = make('small'); b.appendChild(n); }
+      n.textContent = totals[k] ? String(totals[k]) : '';
+    });
+  }
+
+  function setFilter(f) {
+    filter = f;
+    document.querySelectorAll('.chips button').forEach((b) => b.setAttribute('aria-checked', b.dataset.filter === f ? 'true' : 'false'));
+    roving(document.querySelector('.chips'));
+    renderSearch();
+  }
+
+  // Radio groups (filter chips, This week / All time): one tab stop, the checked option; the
+  // arrow keys move the choice, as in any radio group.
+  function roving(group) {
+    group.querySelectorAll('[role=radio]').forEach((b) => { b.tabIndex = b.getAttribute('aria-checked') === 'true' ? 0 : -1; });
+  }
+  function wireRadios(group) {
+    roving(group);
+    group.addEventListener('keydown', (e) => {
+      const all = Array.from(group.querySelectorAll('[role=radio]'));
+      const i = all.indexOf(document.activeElement);
+      if (i < 0) return;
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      const to = e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : step ? (i + step + all.length) % all.length : -1;
+      if (to < 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      all[to].click();
+      all[to].focus();
+    });
+  }
+
+  // Arrow keys: up and down within a service's list, left and right across to the other one.
+  function moveFocus(e) {
+    const q = $('q');
+    const cols = Array.from(document.querySelectorAll('#results .col')).map((c) => Array.from(c.querySelectorAll('.hit')));
+    const first = () => (cols[0][0] || cols[1][0]);
+    if (document.activeElement === q) {
+      if (e.key === 'ArrowDown' && !$('results').hidden && first()) { e.preventDefault(); first().focus(); }
+      return;
+    }
+    const c = cols.findIndex((l) => l.includes(document.activeElement));
+    if (c < 0) return;
+    const i = cols[c].indexOf(document.activeElement);
+    let target = null;
+    if (e.key === 'ArrowDown') target = cols[c][i + 1];
+    else if (e.key === 'ArrowUp') target = i === 0 ? q : cols[c][i - 1];
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { const o = cols[1 - c]; target = o[Math.min(i, o.length - 1)]; }
+    if (target) { e.preventDefault(); target.focus(); target.scrollIntoView({ block: 'nearest' }); }
   }
 
   // Live search: while you type, both services keep searching for what is typed so far (at most
@@ -178,21 +476,68 @@
     post({ cmd: 'searchNow', q });
   }
   function typed() {
+    showResults();
+    if (!cleaned()) { clearTimeout(typing); clearTimeout(pause); typing = 0; sent = ''; return; }
     clearTimeout(pause);
     pause = setTimeout(searchNow, PAUSE_MS);
     if (typing) return; // a search for the latest text is already due
     typing = setTimeout(runSearch, Math.max(0, sentAt + LIVE_EVERY_MS - Date.now()));
   }
+  function clearBox() {
+    const q = $('q');
+    q.value = '';
+    typed();
+    $('scroll').scrollTop = 0;
+  }
 
+  // The position bar. While the user drags it, their thumb is the truth.
+  let seeking = false;
   function tick() {
     const np = S && S.nowPlaying;
     let p = np ? np.position : null;
     const d = np ? np.duration : null;
     if (np && np.playing && p != null) p += (performance.now() - posAt) / 1000;
     if (p != null && d != null) p = Math.min(p, d);
+    const seek = $('seek');
+    // An unknown length (live, or not known yet) shows the time so far, not "0:00".
+    $('progress').classList.toggle('nolen', !!np && !d);
+    $('dur').textContent = d ? fmt(d) : np ? '' : '0:00';
+    seek.disabled = !(np && np.canSeek && d);
+    if (seeking) return;
     $('pos').textContent = fmt(p);
-    $('dur').textContent = fmt(d);
-    $('fill').style.width = (p != null && d ? Math.min(100, (p / d) * 100) : 0) + '%';
+    const v = p != null && d ? Math.min(1000, Math.round((p / d) * 1000)) : 0;
+    seek.value = v;
+    seek.style.setProperty('--v', v / 10 + '%');
+    seek.setAttribute('aria-valuetext', d ? fmt(p) + ' of ' + fmt(d) : fmt(p));
+  }
+  function wireSeek() {
+    const seek = $('seek');
+    const len = () => (S && S.nowPlaying && S.nowPlaying.duration) || 0;
+    const go = (t) => {
+      seeking = false;
+      if (!len()) return;
+      t = Math.max(0, Math.min(len(), t));
+      // Show the new place now; the page confirms it a moment later.
+      S.nowPlaying.position = t; posAt = performance.now();
+      post({ cmd: 'seek', t });
+      tick();
+    };
+    seek.addEventListener('input', () => {
+      seeking = true;
+      seek.style.setProperty('--v', seek.value / 10 + '%');
+      $('pos').textContent = fmt((seek.value / 1000) * len());
+    });
+    seek.addEventListener('change', () => go((seek.value / 1000) * len()));
+    // Arrow keys move 5 s (the range's own step would be a thousandth of the song).
+    seek.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const np = S && S.nowPlaying;
+      if (!np || np.position == null) return;
+      const now = np.position + (np.playing ? (performance.now() - posAt) / 1000 : 0);
+      go(now + (e.key === 'ArrowRight' ? 5 : -5));
+    });
   }
   setInterval(() => { if (S && S.nowPlaying && S.nowPlaying.playing) tick(); }, 500);
 
@@ -207,39 +552,96 @@
     fetching = false;
   }
 
+  // ---- events ----------------------------------------------------------------------------------
   document.querySelectorAll('.svc').forEach((b) => b.addEventListener('click', () => post({ cmd: 'show', svc: b.dataset.svc })));
   document.querySelectorAll('.mute').forEach((b) => b.addEventListener('click', () => post({ cmd: 'mute', svc: b.dataset.svc })));
+  document.querySelectorAll('.vol').forEach(wireVolume);
   document.querySelectorAll('[data-setting]').forEach((i) => i.addEventListener('change', () => post({ cmd: 'setting', name: i.dataset.setting, value: i.checked })));
   document.querySelectorAll('[data-home]').forEach((b) => b.addEventListener('click', () => post({ cmd: 'home', svc: b.dataset.home })));
+  document.querySelectorAll('.deck').forEach((d) => {
+    d.querySelector('.deck-open').addEventListener('click', () => post({ cmd: 'show', svc: d.dataset.svc }));
+    d.querySelector('.deck-play').addEventListener('click', () => post({ cmd: 'toggle', svc: d.dataset.svc }));
+  });
+  document.querySelectorAll('.chips button').forEach((b) => b.addEventListener('click', () => setFilter(b.dataset.filter)));
+  document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => { range = b.dataset.range; renderStats(); }));
+  wireRadios(document.querySelector('.chips'));
+  wireRadios(document.querySelector('.seg'));
   $('play').addEventListener('click', () => post({ cmd: 'toggle' }));
   $('next').addEventListener('click', () => post({ cmd: 'next' }));
   $('prev').addEventListener('click', () => post({ cmd: 'previous' }));
+  $('skip-ad').addEventListener('click', () => post({ cmd: 'skipAd' }));
+  wireSeek();
+  // Try again: load the service's home page afresh (the same as Settings > Reload).
+  $('retry').addEventListener('click', () => S && post({ cmd: 'home', svc: S.shown }));
+  document.querySelectorAll('.deck').forEach((d) => d.querySelector('.deck-retry').addEventListener('click', () => post({ cmd: 'home', svc: d.dataset.svc })));
+  $('home-btn').addEventListener('click', () => {
+    // Home always opens on Home itself, not on the last results.
+    clearBox();
+    if (S && S.homeOpen) { $('q').focus(); } else post({ cmd: 'homePanel', open: true });
+  });
   $('settings-btn').addEventListener('click', () => post({ cmd: 'settings', open: !(S && S.settingsOpen) }));
   $('settings-close').addEventListener('click', () => post({ cmd: 'settings', open: false }));
   $('mini-btn').addEventListener('click', () => post({ cmd: 'mini', open: !(S && S.miniOpen) }));
   $('update-btn').addEventListener('click', () => post({ cmd: 'openUpdate' }));
-  $('search-btn').addEventListener('click', () => post({ cmd: 'searchPanel', open: !(S && S.searchOpen) }));
-  $('search-close').addEventListener('click', () => post({ cmd: 'searchPanel', open: false }));
+  // Clearing history asks once more on the button itself.
+  let clearArmed = 0;
+  $('clear-history').addEventListener('click', (e) => {
+    const b = e.currentTarget;
+    if (clearArmed) { clearTimeout(clearArmed); clearArmed = 0; b.textContent = 'Clear'; post({ cmd: 'clearHistory' }); return; }
+    b.textContent = 'Clear all plays?';
+    clearArmed = setTimeout(() => { clearArmed = 0; b.textContent = 'Clear'; }, 4000);
+  });
   $('search-form').addEventListener('submit', (e) => {
     e.preventDefault();
     searchNow();
   });
   $('q').addEventListener('input', typed);
-  document.addEventListener('contextmenu', (e) => { if (e.target !== $('q')) e.preventDefault(); });
+  // Right-click: the box keeps its own menu; selected text gets a one-item Copy menu; elsewhere
+  // nothing (no browser menu with Reload, Print and the like in an app window).
+  const copyMenu = $('copy-menu');
+  const hideCopy = () => { copyMenu.hidden = true; };
+  document.addEventListener('contextmenu', (e) => {
+    if (e.target === $('q')) return;
+    e.preventDefault();
+    const text = String(window.getSelection() || '').trim();
+    if (!text) { hideCopy(); return; }
+    copyMenu.hidden = false;
+    const r = copyMenu.getBoundingClientRect();
+    copyMenu.style.left = Math.min(e.clientX, innerWidth - r.width - 4) + 'px';
+    copyMenu.style.top = Math.min(e.clientY, innerHeight - r.height - 4) + 'px';
+    copyMenu.firstElementChild.focus();
+  });
+  copyMenu.firstElementChild.addEventListener('click', () => {
+    const text = String(window.getSelection() || '').trim();
+    if (text) navigator.clipboard.writeText(text).catch(() => document.execCommand('copy'));
+    hideCopy();
+  });
+  document.addEventListener('pointerdown', (e) => { if (!copyMenu.contains(e.target)) hideCopy(); }, true);
+  copyMenu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); hideCopy(); } });
+  window.addEventListener('blur', hideCopy);
   document.addEventListener('keydown', (e) => {
     if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
       e.preventDefault();
-      if (S && S.searchOpen) { $('q').focus(); $('q').select(); } else post({ cmd: 'searchPanel', open: true });
+      if (S && S.homeOpen) { $('q').focus(); $('q').select(); } else post({ cmd: 'homePanel', open: true });
       return;
     }
+    if (S && S.homeOpen && !S.settingsOpen && ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) { moveFocus(e); return; }
     if (e.key !== 'Escape' || !S) return;
-    if (S.searchOpen) post({ cmd: 'searchPanel', open: false });
-    else if (S.settingsOpen) post({ cmd: 'settings', open: false });
+    if (S.settingsOpen) { post({ cmd: 'settings', open: false }); return; }
+    if (!S.homeOpen) return;
+    const q = $('q');
+    if (document.activeElement !== q && !$('results').hidden) { q.focus(); return; }
+    if (q.value) { e.preventDefault(); clearBox(); return; }
+    post({ cmd: 'homePanel', open: false });
   });
+  // Shelves show as many items as fit; refit when the window changes size.
+  let refit = 0;
+  new ResizeObserver(() => { cancelAnimationFrame(refit); refit = requestAnimationFrame(renderHome); }).observe($('home-body'));
 
   window.dp = Object.freeze({
     update(state) { S = state; render(); },
     search(r) { R = r; renderSearch(); },
+    home(h) { H = h; renderHome(); },
   });
   post({ cmd: 'ready' });
 })();

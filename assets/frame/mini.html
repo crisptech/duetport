@@ -8,10 +8,12 @@
 </head>
 <body>
 <div id="mini">
-  <div class="art"><img id="art" alt="" hidden></div>
+  <div class="glow" aria-hidden="true"><img id="bg" alt="" hidden></div>
+  <div class="art"><img id="art" alt="" hidden><span class="disc" aria-hidden="true"></span></div>
   <div class="txt"><div id="title">Nothing playing</div><div id="sub">Duetport</div>
     <div class="track"><div id="fill"></div></div>
   </div>
+  <button id="skip-ad" class="skip" hidden title="Skip with YouTube's own Skip button">Skip ad</button>
   <div class="ctl">
     <button id="prev" title="Previous"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M6 5h2v14H6zm3.5 7L18 5.5v13z"/></svg></button>
     <button id="play" class="big" title="Play">

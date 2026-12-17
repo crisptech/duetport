@@ -9,7 +9,10 @@ use crate::{
 use duetport_core::{ServiceConfig, protocol};
 use std::time::Instant;
 use tao::{event_loop::EventLoopProxy, window::Window};
-use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_8, ICoreWebView2Environment};
+use webview2_com::{
+    Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2_8, ICoreWebView2Environment},
+    NavigationCompletedEventHandler,
+};
 use windows_core::Interface;
 use wry::{
     NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
@@ -103,6 +106,28 @@ pub fn build_service(
         b = b.with_custom_protocol("fixture".into(), |_id, req| assets::serve(assets::fixture_file, req));
     }
     b.build_as_child(window)
+}
+
+/// Reports how each top-level navigation of a service view ended, so a page that could not be
+/// reached (no connection, the site down) is shown as such instead of "Loading" forever.
+pub fn watch_loads(v: &WebView, svc: duetport_core::Svc, proxy: &EventLoopProxy<UserEvent>) {
+    let p = proxy.clone();
+    let handler = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        if let Some(args) = args {
+            let mut ok = windows_core::BOOL::default();
+            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+            unsafe {
+                args.IsSuccess(&mut ok)?;
+                args.WebErrorStatus(&mut status)?;
+            }
+            let _ = p.send_event(UserEvent::Load { svc, ok: ok.as_bool(), status: status.0 });
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    if let Err(e) = unsafe { v.webview().add_NavigationCompleted(&handler, &mut token) } {
+        log(format!("{}: load watch not set: {e}", svc.key()));
+    }
 }
 
 pub fn set_muted(v: &WebView, muted: bool) -> windows_core::Result<()> {

@@ -20,8 +20,10 @@ const YTM_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../a
 const SPOTIFY_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/themes/spotify.css"));
 
 fn mime(path: &str) -> &'static str {
-    match path.rsplit('.').next() {
-        Some("html") => "text/html; charset=utf-8",
+    // A path with no extension is a page address (the stand-in's `watch`).
+    let ext = path.rsplit_once('.').map(|(_, e)| e);
+    match ext {
+        Some("html") | None => "text/html; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
         Some("svg") => "image/svg+xml",
@@ -44,7 +46,8 @@ pub fn frame_file(path: &str) -> Option<&'static [u8]> {
 
 pub fn fixture_file(path: &str) -> Option<&'static [u8]> {
     Some(match path {
-        "service.html" => asset!("fixture/service.html"),
+        // The stand-in page answers at its home, its own name and a watch address.
+        "index.html" | "service.html" | "watch" => asset!("fixture/service.html"),
         "fixture.css" => asset!("fixture/fixture.css"),
         "fixture.js" => asset!("fixture/fixture.js"),
         "art-1.svg" => asset!("fixture/art-1.svg"),
@@ -83,6 +86,15 @@ pub fn adapter_script(cfg: &ServiceConfig, theme: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_addresses_are_served_as_pages() {
+        assert!(mime("watch").starts_with("text/html"), "a download, not a page");
+        assert!(mime("index.html").starts_with("text/html"));
+        assert_eq!(mime("art-1.svg"), "image/svg+xml");
+        assert_eq!(mime("blob.bin"), "application/octet-stream");
+        assert!(fixture_file("watch").is_some() && fixture_file("index.html").is_some());
+    }
 
     #[test]
     fn every_page_reference_is_served() {
@@ -126,7 +138,7 @@ mod tests {
 
     #[test]
     fn no_em_dashes_in_user_facing_pages() {
-        for page in ["index.html", "mini.html", "frame.js", "mini.js"] {
+        for page in ["index.html", "mini.html", "frame.js", "mini.js", "frame.css"] {
             let t = std::str::from_utf8(frame_file(page).unwrap()).unwrap();
             assert!(!t.contains('\u{2014}'), "{page} contains an em-dash");
         }

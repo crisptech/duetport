@@ -8,13 +8,13 @@ $pngs = foreach ($s in $sizes) {
   $g.SmoothingMode = 'AntiAlias'
   $g.Clear([System.Drawing.Color]::Transparent)
   $r = $s * 0.36; $cy = $s / 2; $c1 = $s * 0.36; $c2 = $s * 0.64
-  $blue = [System.Drawing.Color]::FromArgb(255, 0x7c, 0x9c, 0xff)
-  $coral = [System.Drawing.Color]::FromArgb(255, 0xff, 0x8a, 0x65)
-  $lens = [System.Drawing.Color]::FromArgb(255, 0xf4, 0xf1, 0xee)
+  $red = [System.Drawing.Color]::FromArgb(255, 0xff, 0x00, 0x33)
+  $green = [System.Drawing.Color]::FromArgb(255, 0x1e, 0xd7, 0x60)
+  $lens = [System.Drawing.Color]::FromArgb(255, 0xff, 0xd7, 0x80)
   $p1 = New-Object System.Drawing.Drawing2D.GraphicsPath; $p1.AddEllipse($c1 - $r, $cy - $r, 2 * $r, 2 * $r)
   $p2 = New-Object System.Drawing.Drawing2D.GraphicsPath; $p2.AddEllipse($c2 - $r, $cy - $r, 2 * $r, 2 * $r)
-  $g.FillPath((New-Object System.Drawing.SolidBrush $blue), $p1)
-  $g.FillPath((New-Object System.Drawing.SolidBrush $coral), $p2)
+  $g.FillPath((New-Object System.Drawing.SolidBrush $red), $p1)
+  $g.FillPath((New-Object System.Drawing.SolidBrush $green), $p2)
   $region = New-Object System.Drawing.Region $p1
   $region.Intersect($p2)
   $g.FillRegion((New-Object System.Drawing.SolidBrush $lens), $region)

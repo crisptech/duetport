@@ -1,28 +1,52 @@
-:root { color-scheme: dark; }
+:root {
+  --bg: #15151c; --raised: #23232d; --text: #efeef4; --muted: #9d9cab;
+  --ytm: #ff0033; --ytm-ink: #ffffff; --spo: #1ed760; --spo-ink: #000000; --tone: #c9c7d6; --ink: #0e0e12; --dot: #ffffff; --warn: #ffcf7a;
+  color-scheme: dark;
+}
+/* --ink: the record's label ring and text on the tone; --dot: the record's center. */
+[data-svc="ytm"] { --tone: var(--ytm); --ink: var(--ytm-ink); --dot: #0c0c10; }
+[data-svc="spotify"] { --tone: var(--spo); --ink: var(--spo-ink); --dot: #ffffff; }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; overflow: hidden; background: #16161c; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
 body {
-  color: #ecebf1;
+  color: var(--text);
   font: 12px/1.3 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   user-select: none; -webkit-user-select: none;
-  border: 1px solid #2c2c37;
 }
-button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
 [hidden] { display: none !important; }
-#mini { display: flex; align-items: center; gap: 10px; height: 100%; padding: 0 8px 0 10px; }
-.art { width: 54px; height: 54px; flex: none; border-radius: 6px; background: #1f1f28; overflow: hidden; }
-.art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#mini {
+  position: relative; display: flex; align-items: center; gap: 10px; height: 100%; padding: 0 8px 0 10px;
+  border: 1px solid color-mix(in srgb, var(--tone) 30%, #2c2c37); overflow: hidden;
+}
+.glow { position: absolute; inset: 0; pointer-events: none; }
+.glow img { position: absolute; left: -10%; top: -150%; width: 60%; height: 400%; object-fit: cover; filter: blur(32px) saturate(1.5); opacity: 0.35; }
+.glow::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent 15%, var(--bg) 60%); }
+.art, .txt, .ctl, .win, .skip { position: relative; }
+.art {
+  width: 56px; height: 56px; flex: none; border-radius: 10px; overflow: hidden;
+  display: grid; place-items: center; background: color-mix(in srgb, var(--tone) 14%, var(--raised));
+}
+.art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.disc {
+  width: 34px; height: 34px; border-radius: 50%;
+  background:
+    radial-gradient(circle, var(--dot) 0 11%, var(--ink) 12% 30%, transparent 31%),
+    conic-gradient(from 20deg, rgba(255, 255, 255, 0.28), transparent 16%, transparent 50%, rgba(255, 255, 255, 0.16) 62%, transparent 78%),
+    var(--tone);
+}
 .txt { flex: 1; min-width: 0; }
-#title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#sub { color: #9b9aa8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.track { height: 3px; margin-top: 7px; border-radius: 2px; background: #2d2d38; overflow: hidden; }
-#fill { height: 100%; width: 0; background: #ecebf1; }
+#title { font-weight: 650; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#sub { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track { height: 3px; margin-top: 7px; border-radius: 2px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+#fill { height: 100%; width: 0; background: var(--tone); }
+.skip { flex: none; padding: 5px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 650; background: var(--warn); color: #1c1608; }
 .ctl { display: flex; align-items: center; gap: 2px; }
 .ctl button { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: #b9b8c6; }
-.ctl button:hover { background: #24242e; color: #fff; }
-.ctl .big { width: 34px; height: 34px; background: #ecebf1; color: #111; }
+.ctl button:hover { background: var(--raised); color: #fff; }
+.ctl .big { width: 36px; height: 36px; background: var(--text); color: #111; }
 .ctl .big:hover { background: #fff; color: #000; }
-.ctl button:disabled { opacity: .35; cursor: default; background: none; }
+.ctl button:disabled { opacity: 0.35; cursor: default; background: none; }
 .win { display: flex; flex-direction: column; gap: 4px; align-self: stretch; justify-content: center; }
-.win button { width: 22px; height: 22px; border-radius: 5px; display: grid; place-items: center; color: #8d8c99; }
-.win button:hover { background: #24242e; color: #fff; }
+.win button { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: #8d8c99; }
+.win button:hover { background: var(--raised); color: #fff; }

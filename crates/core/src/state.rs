@@ -24,11 +24,16 @@ pub struct SvcState {
     /// When `position` was reported, in the caller's millisecond clock.
     pub pos_at_ms: u64,
     pub ad_hint: bool,
+    /// The service's own Skip button is up on the ad now playing.
+    pub ad_skippable: bool,
     pub user_muted: bool,
     /// The mute state last applied to the view.
     pub muted: bool,
     pub signed_in: Option<bool>,
     pub theme_applied: bool,
+    /// The page did not load (no connection, the site unreachable). Cleared by the next
+    /// successful load.
+    pub load_failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +55,11 @@ pub struct NowPlaying {
     pub duration: Option<f64>,
     pub can_next: bool,
     pub can_previous: bool,
+    /// The page takes a seek (it handles the media session's "seekto") and the length is known.
+    pub can_seek: bool,
     pub in_ad: bool,
+    /// The ad now playing can be skipped (the service offers it).
+    pub can_skip_ad: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +96,11 @@ impl Player {
         policy::is_ad(svc, s.meta.as_ref(), s.ad_hint)
     }
 
+    /// The ad now playing in `svc` offers its own Skip button.
+    pub fn can_skip_ad(&self, svc: Svc) -> bool {
+        self.in_ad(svc) && self.get(svc).ad_skippable
+    }
+
     /// Applies one message from a service page.
     pub fn page(&mut self, svc: Svc, msg: PageMsg, now_ms: u64) -> Vec<Effect> {
         let before = self.clone();
@@ -118,16 +132,45 @@ impl Player {
                 }
             }
             PageMsg::AdHint(h) => s.ad_hint = h,
+            PageMsg::AdSkippable(v) => s.ad_skippable = v,
             PageMsg::SignedIn(v) => s.signed_in = v,
             PageMsg::Theme(v) => s.theme_applied = v,
-            // Search traffic is the app's business, not playback state.
-            PageMsg::Results { .. } | PageMsg::SearchKey => {}
+            // Search and home picks are the app's business, not playback state.
+            PageMsg::Results { .. } | PageMsg::SearchKey | PageMsg::Picks { .. } => {}
         }
         fx.extend(self.mute_effects());
         if *self != before {
             fx.push(Effect::Changed);
         }
         fx
+    }
+
+    /// Whether a navigation that ended with `ok` and WebView2's web error `status` means the page
+    /// could not be reached. A cancelled navigation (the user or the site went elsewhere) and an
+    /// HTTP error page (status unknown: the site answered) are not failures.
+    pub fn load_failed(ok: bool, status: i32) -> bool {
+        const UNKNOWN: i32 = 0;
+        const OPERATION_CANCELED: i32 = 14;
+        !ok && status != UNKNOWN && status != OPERATION_CANCELED
+    }
+
+    /// How the service page's last navigation ended. A failed one marks the service as not
+    /// loaded, so nothing keeps claiming it is still loading.
+    pub fn load_result(&mut self, svc: Svc, ok: bool) -> Vec<Effect> {
+        let s = self.get_mut(svc);
+        let before = (s.load_failed, s.loaded);
+        if ok {
+            s.load_failed = false;
+        } else if !s.load_failed {
+            // The old document is gone, and its song with it: nothing of it is shown or played.
+            let keep = (s.user_muted, s.muted);
+            *s = SvcState { load_failed: true, user_muted: keep.0, muted: keep.1, ..Default::default() };
+            if self.owner == Some(svc) {
+                self.owner = None;
+            }
+        }
+        let s = self.get(svc);
+        if before != (s.load_failed, s.loaded) { vec![Effect::Changed] } else { Vec::new() }
     }
 
     pub fn toggle_user_mute(&mut self, svc: Svc) -> Vec<Effect> {
@@ -192,7 +235,9 @@ impl Player {
             duration: s.duration,
             can_next: s.actions.iter().any(|a| a == "nexttrack"),
             can_previous: s.actions.iter().any(|a| a == "previoustrack"),
+            can_seek: s.duration.is_some() && s.actions.iter().any(|a| a == "seekto"),
             in_ad: self.in_ad(svc),
+            can_skip_ad: self.can_skip_ad(svc),
         })
     }
 
@@ -213,6 +258,9 @@ impl Player {
                 "userMuted": s.user_muted,
                 "inAd": self.in_ad(svc),
                 "signedIn": s.signed_in,
+                "failed": s.load_failed,
+                // Played here (not just a remote device's track mirrored by the page).
+                "heard": s.playing || s.duration.is_some() || self.owner == Some(svc),
             })
         };
         let np = self.now_playing(now_ms);
@@ -230,7 +278,9 @@ impl Player {
                 "duration": n.duration,
                 "canNext": n.can_next,
                 "canPrevious": n.can_previous,
+                "canSeek": n.can_seek,
                 "inAd": n.in_ad,
+                "canSkipAd": n.can_skip_ad,
             })),
             "ytm": svc_json(Svc::Ytm),
             "spotify": svc_json(Svc::Spotify),
@@ -243,7 +293,7 @@ mod tests {
     use super::*;
 
     fn track(title: &str, artist: &str) -> Option<Track> {
-        Some(Track { title: title.into(), artist: artist.into(), album: String::new(), artwork: None })
+        Some(Track { title: title.into(), artist: artist.into(), ..Default::default() })
     }
 
     fn play(p: &mut Player, svc: Svc, playing: bool) -> Vec<Effect> {
@@ -353,6 +403,17 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_loads_after_failing_is_no_longer_failed() {
+        // Try again: the page's own ready message can come before WebView2's load-finished event.
+        let mut p = Player::new(Svc::Ytm, false);
+        p.load_result(Svc::Ytm, false);
+        assert!(p.get(Svc::Ytm).load_failed);
+        p.page(Svc::Ytm, PageMsg::Ready, 0);
+        assert!(!p.get(Svc::Ytm).load_failed && p.get(Svc::Ytm).loaded);
+        assert!(p.load_result(Svc::Ytm, true).is_empty(), "already cleared by ready");
+    }
+
+    #[test]
     fn position_moves_on_while_playing_and_caps_at_duration() {
         let mut p = Player::new(Svc::Ytm, false);
         p.page(Svc::Ytm, PageMsg::Playback { playing: true, t: Some(10.0), d: Some(12.0) }, 1_000);
@@ -371,6 +432,36 @@ mod tests {
         let n = p.now_playing(0).unwrap();
         assert_eq!(n.svc, Svc::Spotify);
         assert!(n.can_next && !n.can_previous && n.in_ad && n.playing);
+    }
+
+    #[test]
+    fn skip_ad_only_while_a_skippable_ad_plays() {
+        let mut p = Player::new(Svc::Ytm, false);
+        play(&mut p, Svc::Ytm, true);
+        p.page(Svc::Ytm, PageMsg::AdSkippable(true), 0);
+        assert!(!p.can_skip_ad(Svc::Ytm), "a Skip button without an ad does not count");
+        p.page(Svc::Ytm, PageMsg::AdHint(true), 0);
+        assert!(p.can_skip_ad(Svc::Ytm));
+        assert!(p.now_playing(0).unwrap().can_skip_ad);
+        assert_eq!(p.to_json(0)["nowPlaying"]["canSkipAd"], true);
+        p.page(Svc::Ytm, PageMsg::AdSkippable(false), 0);
+        assert!(!p.can_skip_ad(Svc::Ytm), "not yet skippable (the countdown runs)");
+        p.page(Svc::Ytm, PageMsg::AdSkippable(true), 0);
+        p.page(Svc::Ytm, PageMsg::Ready, 0);
+        assert!(!p.can_skip_ad(Svc::Ytm), "a new page forgets the old ad");
+        // A Spotify ad is recognised from its metadata, but Spotify never offers a Skip button.
+        p.page(Svc::Spotify, PageMsg::Meta(track("Advertisement", "")), 0);
+        assert!(p.in_ad(Svc::Spotify) && !p.can_skip_ad(Svc::Spotify));
+    }
+
+    #[test]
+    fn heard_means_played_here() {
+        let mut p = Player::new(Svc::Ytm, false);
+        p.page(Svc::Spotify, PageMsg::Meta(track("Remote song", "Someone")), 0);
+        assert_eq!(p.to_json(0)["spotify"]["heard"], false, "Connect mirroring is not heard here");
+        play(&mut p, Svc::Spotify, true);
+        play(&mut p, Svc::Spotify, false);
+        assert_eq!(p.to_json(0)["spotify"]["heard"], true);
     }
 
     #[test]
@@ -393,5 +484,60 @@ mod tests {
         assert_eq!(j["nowPlaying"]["label"], "YouTube Music");
         assert_eq!(j["ytm"]["playing"], true);
         assert_eq!(j["spotify"]["playing"], false);
+    }
+
+    #[test]
+    fn seeking_needs_the_pages_seekto_and_a_known_length() {
+        let mut p = Player::new(Svc::Ytm, false);
+        p.page(Svc::Ytm, PageMsg::Ready, 0);
+        p.page(Svc::Ytm, PageMsg::Actions(vec!["play".into(), "seekto".into()]), 0);
+        p.page(Svc::Ytm, PageMsg::Playback { playing: true, t: Some(1.0), d: None }, 0);
+        assert!(!p.now_playing(0).unwrap().can_seek, "length unknown");
+        p.page(Svc::Ytm, PageMsg::Playback { playing: true, t: Some(1.0), d: Some(200.0) }, 0);
+        assert!(p.now_playing(0).unwrap().can_seek);
+        assert_eq!(p.to_json(0)["nowPlaying"]["canSeek"], true);
+        p.page(Svc::Spotify, PageMsg::Ready, 0);
+        p.page(Svc::Spotify, PageMsg::Actions(vec!["play".into(), "pause".into()]), 0);
+        p.page(Svc::Spotify, PageMsg::Playback { playing: true, t: Some(1.0), d: Some(200.0) }, 0);
+        assert!(!p.now_playing(0).unwrap().can_seek, "Spotify's page clears its seek handlers");
+    }
+
+    #[test]
+    fn only_unreachable_pages_count_as_failed_loads() {
+        assert!(!Player::load_failed(true, 0));
+        assert!(Player::load_failed(false, 12), "cannot connect");
+        assert!(Player::load_failed(false, 13), "host name not resolved");
+        assert!(Player::load_failed(false, 11), "disconnected");
+        assert!(!Player::load_failed(false, 14), "cancelled: went elsewhere");
+        assert!(!Player::load_failed(false, 0), "an HTTP error page: the site answered");
+    }
+
+    #[test]
+    fn a_failed_load_is_not_shown_as_loading_and_a_good_one_clears_it() {
+        let mut p = Player::new(Svc::Ytm, false);
+        p.page(Svc::Ytm, PageMsg::Ready, 0);
+        assert_eq!(p.load_result(Svc::Ytm, false), vec![Effect::Changed]);
+        let j = p.to_json(0);
+        assert_eq!((j["ytm"]["failed"].clone(), j["ytm"]["loaded"].clone()), (json!(true), json!(false)));
+        assert_eq!(j["spotify"]["failed"], false, "the other service is untouched");
+        assert!(p.load_result(Svc::Ytm, false).is_empty(), "no change, no redraw");
+        p.load_result(Svc::Ytm, true);
+        assert_eq!(p.to_json(0)["ytm"]["failed"], false);
+        p.load_result(Svc::Ytm, false);
+        p.page(Svc::Ytm, PageMsg::Ready, 0);
+        assert_eq!(p.to_json(0)["ytm"]["failed"], false, "a fresh document clears it");
+    }
+
+    #[test]
+    fn a_failed_load_forgets_the_old_pages_song() {
+        let mut p = Player::new(Svc::Ytm, false);
+        p.page(Svc::Ytm, PageMsg::Ready, 0);
+        p.page(Svc::Ytm, PageMsg::Meta(track("Song", "Artist")), 0);
+        p.page(Svc::Ytm, PageMsg::Playback { playing: true, t: Some(20.0), d: Some(30.0) }, 0);
+        assert!(p.now_playing(0).is_some());
+        p.load_result(Svc::Ytm, false);
+        let s = p.get(Svc::Ytm);
+        assert!(s.meta.is_none() && !s.playing && s.load_failed);
+        assert!(p.now_playing(0).is_none(), "the dock shows no song from a page that is gone");
     }
 }

@@ -8,11 +8,16 @@
   const kindOfHref = (h) => /^watch/.test(h) ? 'song' : /^browse\/MPRE/.test(h) ? 'album' : /^channel/.test(h) ? 'artist' : /^playlist/.test(h) ? 'playlist' : /^podcast/.test(h) ? 'episode' : 'other';
   const linkOf = (el) => Array.from(el.querySelectorAll('a[href]')).find((a) => LINK.test(a.getAttribute('href') || '')) || null;
   // Row images load lazily; the element's own data has every size.
-  const artOf = (el) => {
+  // The item's own thumbnail list, nearest to `size` px: rows keep it in `thumbnail`, cards
+  // (home shelves) in `thumbnailRenderer`. The <img> is a placeholder until scrolled into view,
+  // which never happens while the page is hidden.
+  const artOf = (el, size) => {
+    const want = size || 120;
     try {
       const d = el.data || (el.__data && el.__data.data);
-      const th = d && d.thumbnail && d.thumbnail.musicThumbnailRenderer && d.thumbnail.musicThumbnailRenderer.thumbnail.thumbnails;
-      if (th && th.length) return th.reduce((a, b) => (Math.abs(b.width - 120) < Math.abs(a.width - 120) ? b : a)).url;
+      const r = d && (d.thumbnail || d.thumbnailRenderer);
+      const th = r && r.musicThumbnailRenderer && r.musicThumbnailRenderer.thumbnail.thumbnails;
+      if (th && th.length) return th.reduce((a, b) => (Math.abs(b.width - want) < Math.abs(a.width - want) ? b : a)).url;
     } catch (_) { /* fall back to the image */ }
     const img = el.querySelector('img');
     return img && /^https?:/.test(img.src) ? img.src : null;
@@ -29,10 +34,49 @@
     return { kind, title, subtitle: parts.join(' · '), art: artOf(dataEl || el) || artOf(el), explicit, href, a };
   };
 
+  const visible = (el) => !!el && el.isConnected && !el.disabled && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  const VIDEO_ID = /^[A-Za-z0-9_-]{6,40}$/;
+
   return {
     // The player gets the `ad-showing` class while an ad plays (seen 2026-12-16).
     adHint() {
       return !!document.querySelector('.ad-showing, .ytp-ad-player-overlay, .ytp-ad-simple-ad-badge, .ytp-ad-preview-container');
+    },
+    // YouTube's own Skip button, only once YouTube shows it (after its countdown).
+    adSkip() {
+      return Array.from(document.querySelectorAll('.ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytp-ad-skip-button-slot button')).find(visible) || null;
+    },
+    // The playing video's id from the player itself, else from the address.
+    link() {
+      let id = '';
+      try { const p = document.getElementById('movie_player'); id = (p && p.getVideoData && p.getVideoData().video_id) || ''; } catch (_) { id = ''; }
+      if (!id && location.pathname === '/watch') id = new URLSearchParams(location.search).get('v') || '';
+      return VIDEO_ID.test(id) ? 'watch?v=' + id : null;
+    },
+    // A watch address starts playing by itself.
+    play(link) {
+      if (!/^watch\?v=[A-Za-z0-9_-]{6,40}$/.test(link)) return;
+      location.assign(new URL(link, location.origin + '/').href);
+    },
+    // Home's shelves: quick picks rows and carousel cards, in the page's order.
+    picks() {
+      if (location.pathname !== '/') return [];
+      const out = [];
+      for (const shelf of document.querySelectorAll('ytmusic-carousel-shelf-renderer, ytmusic-grid-renderer')) {
+        for (const el of shelf.querySelectorAll('ytmusic-two-row-item-renderer, ytmusic-responsive-list-item-renderer')) {
+          const two = el.tagName.toLowerCase() === 'ytmusic-two-row-item-renderer';
+          const title = t((el.querySelector('.title') || {}).innerText);
+          const sub = two ? t((el.querySelector('.subtitle') || {}).innerText)
+            : Array.from(el.querySelectorAll('.secondary-flex-columns yt-formatted-string')).map((c) => t(c.innerText)).filter(Boolean).join(' • ');
+          if (!title) continue;
+          const it = item(el, title, sub);
+          if (!it.a) continue;
+          it.art = artOf(el, 226) || it.art;
+          out.push(it);
+          if (out.length >= 12) return out;
+        }
+      }
+      return out;
     },
     signedIn() {
       if (document.querySelector('a.sign-in-link, a[href*="ServiceLogin"]')) return false;

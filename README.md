@@ -5,8 +5,8 @@
 Your YouTube Music and Spotify accounts in one Windows window.
 
 Duetport shows each service's own web player, one at a time, inside a single app with a shared
-sidebar, one now-playing bar, one entry in Windows media controls, a tray icon and a small
-always-on-top player. You sign in with your own accounts. Nothing is downloaded, unlocked or
+sidebar, a Home page that searches both and remembers what you play, one player dock, one entry
+in Windows media controls, a tray icon and a small always-on-top player. You sign in with your own accounts. Nothing is downloaded, unlocked or
 copied: playback, ads and account limits are exactly what the services' own websites give you.
 
 > **Unofficial.** Duetport is an independent open-source project by Crisp Tech. It is not
@@ -14,9 +14,11 @@ copied: playback, ads and account limits are exactly what the services' own webs
 > "YouTube" and "YouTube Music" are trademarks of their owners and are used here only to say
 > which websites the app can open.
 
-![Duetport playing in its Spotify view (shown with the built-in test pages)](docs/screenshots/main.png)
+![Duetport's Home: both services side by side, recently played, listening stats and picks from each service's home (shown with the built-in test pages)](docs/screenshots/home.png)
 
 ![Searching both services at once (shown with the built-in test pages)](docs/screenshots/search.png)
+
+![The Spotify view while YouTube Music plays a skippable ad: Skip ad in the dock (shown with the built-in test pages)](docs/screenshots/main.png)
 
 <img src="docs/screenshots/mini.png" alt="The mini player" width="416">
 
@@ -24,23 +26,49 @@ copied: playback, ads and account limits are exactly what the services' own webs
 
 - **Both services, one window.** Switch between YouTube Music and Spotify from the sidebar. Both
   stay loaded and signed in, so switching is instant and the hidden one keeps playing.
-- **Search both at once, as you type.** One search box (Ctrl+K) runs what you have typed so far in
-  each service's own search and shows both result lists side by side, updating as you type.
-  Explicit songs carry the services' own E mark. Pick a song to play it, or an album, artist or
-  playlist to open it, in its own service. Playback keeps going while you search.
-- **One now-playing bar** with artwork, title, artist, progress and play/pause, next and previous
-  for whichever service is playing.
+- **Home.** Duetport opens on Home: one card per service with what it is playing (and its own
+  play button), **Jump back in** with the songs you played lately in either service, **Your
+  listening** (time this week or all time, split by service, top artists and songs) and picks from
+  each service's own home page.
+- **Search both at once, as you type.** The search box at the top of Home (Ctrl+K) runs what you
+  have typed so far in each service's own search and shows both result lists side by side in one
+  scrolling page, updating as you type. Filter by songs, albums, artists, playlists or podcasts,
+  and move through results with the arrow keys. Explicit songs carry the services' own E mark.
+  Pick a song to play it, or an album, artist or playlist to open it, in its own service.
+  Playback keeps going while you search.
+- **One player dock** with artwork, title, artist, progress and play/pause, next and previous
+  for whichever service is playing, tinted in that service's color. Drag the progress bar (or use
+  the arrow keys on it) to jump within a YouTube Music song. Spotify's web player does not take
+  jumps from outside, so its bar only shows progress.
+- **Says when a service can't load.** If a service's page can't be reached (offline, blocked),
+  Duetport says so with a **Try again** button instead of showing a blank page or "Loading".
+- **Skip ad, only when YouTube offers it.** When a YouTube Music ad shows its own Skip button, the
+  dock (and the mini player) shows **Skip ad**, so you notice it from any view. Clicking it tries
+  YouTube's Skip button; YouTube currently ignores presses that do not come from you, so Duetport
+  then brings up the YouTube Music page with the ad and you press Skip there. When the ad is over
+  you are back where you were. Duetport never skips or blocks an ad by itself. Spotify's free tier
+  has no skippable ads, so the button never shows there.
 - **One at a time.** Starting playback in one service pauses the other.
 - **Media keys and Windows media controls.** One entry, named Duetport, follows whichever service
   is playing. Keyboard media keys and the taskbar's media flyout control it.
-- **Per-service mute** from the bar, without touching the other service.
+- **Per-service mute and volume** from the dock, without touching the other service. Click a
+  service's speaker to mute it; hover over it (or use the mouse wheel) for its own volume
+  slider. Each level is remembered and works on top of the site's own volume. On a touch
+  screen, the first tap on a speaker opens its slider and a second tap mutes.
 - **Mute ads (optional, off by default).** Mutes a service while it plays an ad. The ad still
-  plays; nothing is blocked or skipped. This may be against the services' terms; it is your call.
+  plays; nothing is blocked. This may be against the services' terms; it is your call.
+- **Listening history (on by default)** for Jump back in and Your listening, kept only on this
+  PC. Turn it off or clear it in Settings.
 - **Tray icon** with play/pause, next, previous, mini player and quit. Optionally keep playing when
   the window is closed.
 - **Mini player** that stays on top of other windows (can be turned off).
 - **Light restyle** of each service's page (thin scrollbars, rounded artwork, clearer focus
   rings), with a switch to turn it off.
+- **Its own look.** YouTube Music is red and white and Spotify is green and black everywhere in
+  the app, each shown as a small record that spins while it plays.
+- **Keyboard friendly.** Duetport's own controls work from the keyboard with a visible focus
+  ring, option groups move with the arrow keys, and song titles, artists and stats can be
+  selected and copied (right-click for Copy).
 - **Update check** once a day against this project's GitHub releases. It only tells you; nothing
   is downloaded or installed by itself. Can be turned off.
 
@@ -69,14 +97,18 @@ The installer is not code-signed yet, so Windows SmartScreen may warn the first 
 
 - Click **YT Music** or **Spotify** in the sidebar and sign in to each service the first time,
   in the page itself. Duetport never sees or stores your passwords.
-- The bar at the bottom always shows what is playing, whichever service is on screen.
-- **Search** (top of the sidebar, or Ctrl+K anywhere in the window): start typing and both lists
-  follow along; no need to press Enter. Then pick a result. The results are what each site's own
-  search page lists, in its own order, so they match what you would see there. Each service shows
-  its newest results as soon as it has them, so the faster one may be a step ahead. Esc closes
-  search.
-- **Settings** (bottom of the sidebar): restyle, mute ads, close to tray, mini player on top,
-  update check, and buttons to reload either service.
+- **Home** (top of the sidebar) is where Duetport starts. Click a song in Jump back in to play it
+  again in its service; Home stays on screen. Picks from a service's home open there (songs just
+  start playing).
+- The dock at the bottom always shows what is playing, whichever service is on screen.
+- **Search** (the box at the top of Home, or Ctrl+K anywhere in the window): start typing and both
+  lists follow along; no need to press Enter. Use the chips to show only songs, albums, artists,
+  playlists or podcasts, the arrow keys to move through results and Enter to pick one. The
+  results are what each site's own search page lists, in its own order, so they match what you
+  would see there. Each service shows its newest results as soon as it has them, so the faster one
+  may be a step ahead. Esc clears the box; Esc again goes back to the service you were in.
+- **Settings** (bottom of the sidebar): restyle, mute ads, listening history (with Clear
+  history), close to tray, mini player on top, update check, and buttons to reload either service.
 - If a sign-in ends on a "There was an issue" page, click **Settings > Reload a service** and
   sign in again from the service's home page.
 
@@ -103,11 +135,17 @@ duetport [options]
 - Your sign-ins live only in the local web view profile (`%LOCALAPPDATA%\Duetport`), next to
   `settings.json` and a small log (`logs\duetport.log`) that never records track titles,
   page addresses with their parameters, or anything you type into the services.
+- Listening history (`history.json` in the same folder: title, artist, artwork link, the track's
+  own link and how long you listened) stays on this PC and is never sent anywhere. Turn it off or
+  clear it in Settings. The picks on Home are read from each service's home page in its own view
+  and are not saved.
 - Searches go to each service's own search, exactly as if you typed them on its site. Duetport
   does not store or log what you search for.
 - The only request Duetport itself makes is the daily update check to `api.github.com`
   (turn it off in Settings). Everything else is the services' own pages talking to their own servers.
-- Ads are never blocked. The optional setting only mutes a service while it plays an ad.
+- Ads are never blocked or skipped by Duetport. The optional setting only mutes a service while
+  it plays an ad, and Skip ad only shows when YouTube offers its own Skip button and acts only
+  when you click.
 
 ## Building from source
 
@@ -135,7 +173,7 @@ touch an installed copy's sign-ins. `crates/spike` is the go/no-go spike that pr
 `cargo run -p duetport-spike --release`.
 
 Layout: `crates/core` (platform-free logic and its tests), `crates/app` (the Windows app),
-`assets/frame` (sidebar, bar, settings, mini player), `assets/adapters` (scripts that read each
+`assets/frame` (sidebar, Home, search, player dock, settings, mini player), `assets/adapters` (scripts that read each
 service's own media data), `assets/themes`, `assets/fixture` (test stand-ins for both services).
 
 ## License

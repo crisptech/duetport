@@ -9,10 +9,14 @@
   function render() {
     const np = S && S.nowPlaying;
     const art = $('art');
+    const setImg = (img, src) => { if (src) { if (img.getAttribute('src') !== src) img.src = src; img.hidden = false; } else img.hidden = true; };
+    if (np) document.body.dataset.svc = np.svc; else delete document.body.dataset.svc;
+    $('skip-ad').hidden = !(np && np.canSkipAd);
+    setImg($('bg'), np && np.artwork);
     if (np) {
       $('title').textContent = np.title || (np.inAd ? 'Advertisement' : np.label);
       $('sub').textContent = [np.inAd ? 'Ad' : np.artist, np.label].filter(Boolean).join(' · ');
-      if (np.artwork) { if (art.getAttribute('src') !== np.artwork) art.src = np.artwork; art.hidden = false; } else art.hidden = true;
+      setImg(art, np.artwork);
       $('ico-play').toggleAttribute('hidden', !!np.playing); $('ico-pause').toggleAttribute('hidden', !np.playing);
       $('play').title = np.playing ? 'Pause' : 'Play';
       $('next').disabled = !np.canNext; $('prev').disabled = !np.canPrevious;
@@ -33,6 +37,7 @@
   setInterval(() => { if (S && S.nowPlaying && S.nowPlaying.playing) tick(); }, 500);
 
   $('play').addEventListener('click', () => post({ cmd: 'toggle' }));
+  $('skip-ad').addEventListener('click', () => post({ cmd: 'skipAd' }));
   $('next').addEventListener('click', () => post({ cmd: 'next' }));
   $('prev').addEventListener('click', () => post({ cmd: 'previous' }));
   $('expand').addEventListener('click', () => post({ cmd: 'expand' }));

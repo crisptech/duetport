@@ -1,5 +1,7 @@
-//! Ad detection and mute decisions. The app never blocks, skips or speeds up ads: the only thing
-//! the ad-mute setting does is mute that service's view while the ad plays.
+//! Ad detection and mute decisions. The app never blocks, skips or speeds up ads by itself: the
+//! ad-mute setting only mutes that service's view while the ad plays, and the Skip ad button only
+//! acts when the service offers its own Skip button and the user clicks: it tries that button,
+//! and if the site ignores the press it brings the site's page up so the user presses Skip there.
 
 use crate::protocol::Track;
 use crate::svc::Svc;
@@ -25,7 +27,7 @@ mod tests {
     use super::*;
 
     fn t(title: &str, artist: &str) -> Track {
-        Track { title: title.into(), artist: artist.into(), album: String::new(), artwork: None }
+        Track { title: title.into(), artist: artist.into(), ..Default::default() }
     }
 
     #[test]

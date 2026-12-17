@@ -13,12 +13,14 @@ pub const FRAME_ORIGIN: &str = "http://duetport.localhost";
 const MAX_TEXT: usize = 300;
 const MAX_URL: usize = 2048;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Track {
     pub title: String,
     pub artist: String,
     pub album: String,
     pub artwork: Option<String>,
+    /// The service's own link to the track, when the page knows it (see `track_link`).
+    pub link: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +35,10 @@ pub enum PageMsg {
     Playback { playing: bool, t: Option<f64>, d: Option<f64> },
     /// The adapter's service-specific "an ad is on" hint.
     AdHint(bool),
+    /// The service itself offers to skip the ad now (its own Skip button is up).
+    AdSkippable(bool),
+    /// What the service's own home page shows (`v` counts the page's reads, to open one later).
+    Picks { v: u32, items: Vec<Hit> },
     SignedIn(Option<bool>),
     Theme(bool),
     /// What the service's search page lists for search `id`, or why it could not search.
@@ -113,6 +119,49 @@ fn pick_artwork(list: &Value) -> Option<String> {
     best.map(|(_, s)| s)
 }
 
+/// Most picks kept per service.
+pub const MAX_PICKS: usize = 12;
+
+/// A track link as the services write them, and nothing else: YouTube Music
+/// `watch?v=<11-ish id>`, Spotify `/track/<id>` or `/episode/<id>`. Anything else is `None`, so
+/// a page can never make the app open an arbitrary address.
+pub fn track_link(svc: Svc, s: &str) -> Option<String> {
+    let id_ok = |id: &str, extra: &[char]| (6..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(&c));
+    match svc {
+        Svc::Ytm => {
+            let id = s.strip_prefix("watch?v=")?;
+            id_ok(id, &['_', '-']).then(|| s.to_string())
+        }
+        Svc::Spotify => {
+            let id = s.strip_prefix("/track/").or_else(|| s.strip_prefix("/episode/"))?;
+            id_ok(id, &[]).then(|| s.to_string())
+        }
+    }
+}
+
+/// Result-shaped items: no title or no usable idx, dropped.
+fn parse_items(items: &Value, max: usize) -> Option<Vec<Hit>> {
+    Some(
+        items
+            .as_array()?
+            .iter()
+            .filter_map(|it| {
+                let title = text(&it["title"]);
+                let idx = u32::try_from(it["idx"].as_u64()?).ok().filter(|i| *i < 10_000)?;
+                (!title.is_empty()).then(|| Hit {
+                    kind: Kind::from_label(it["kind"].as_str().unwrap_or("")),
+                    title,
+                    subtitle: text(&it["subtitle"]),
+                    art: it["art"].as_str().and_then(image_url),
+                    explicit: it["explicit"].as_bool().unwrap_or(false),
+                    idx,
+                })
+            })
+            .take(max)
+            .collect(),
+    )
+}
+
 /// `{"id":3,"done":true,"items":[{"kind":"song","title":"..","subtitle":"..","art":"https://..",
 /// "explicit":true,"idx":0}]}` or `{"id":3,"error":"..."}`. Items without a title or a usable idx
 /// are dropped. `done` defaults to true; an error is always final.
@@ -122,24 +171,7 @@ fn parse_results(data: &Value) -> Option<PageMsg> {
         let e = text(e);
         return Some(PageMsg::Results { id, outcome: Err(if e.is_empty() { "Search failed".into() } else { e }), done: true });
     }
-    let hits = data
-        .get("items")?
-        .as_array()?
-        .iter()
-        .filter_map(|it| {
-            let title = text(&it["title"]);
-            let idx = u32::try_from(it["idx"].as_u64()?).ok().filter(|i| *i < 10_000)?;
-            (!title.is_empty()).then(|| Hit {
-                kind: Kind::from_label(it["kind"].as_str().unwrap_or("")),
-                title,
-                subtitle: text(&it["subtitle"]),
-                art: it["art"].as_str().and_then(image_url),
-                explicit: it["explicit"].as_bool().unwrap_or(false),
-                idx,
-            })
-        })
-        .take(search::MAX_HITS)
-        .collect();
+    let hits = parse_items(data.get("items")?, search::MAX_HITS)?;
     let done = data.get("done").and_then(Value::as_bool).unwrap_or(true);
     Some(PageMsg::Results { id, outcome: Ok(hits), done })
 }
@@ -161,6 +193,7 @@ pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
                     artist: text(&data["artist"]),
                     album: text(&data["album"]),
                     artwork: pick_artwork(&data["artwork"]),
+                    link: data["link"].as_str().and_then(|l| track_link(svc, l)),
                 };
                 if t.title.is_empty() && t.artist.is_empty() { PageMsg::Meta(None) } else { PageMsg::Meta(Some(t)) }
             }
@@ -173,6 +206,8 @@ pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
         ),
         "playback" => PageMsg::Playback { playing: data["playing"].as_bool()?, t: num(&data["t"]), d: num(&data["d"]) },
         "ad" => PageMsg::AdHint(data["active"].as_bool()?),
+        "adskip" => PageMsg::AdSkippable(data["skippable"].as_bool()?),
+        "picks" => PageMsg::Picks { v: u32::try_from(data["v"].as_u64()?).ok()?, items: parse_items(&data["items"], MAX_PICKS)? },
         "account" => PageMsg::SignedIn(data["signedIn"].as_bool()),
         "theme" => PageMsg::Theme(data["applied"].as_bool()?),
         "results" => parse_results(&data)?,
@@ -193,11 +228,22 @@ pub enum FrameCmd {
     Next(Option<Svc>),
     Previous(Option<Svc>),
     Mute(Svc),
+    /// Duetport's own volume for a service, 0 to 1.
+    Volume { svc: Svc, v: f64 },
     Home(Svc),
     Setting { name: String, value: bool },
     SettingsPanel(bool),
-    /// Open or close the search panel.
-    SearchPanel(bool),
+    /// Open or close Home (which holds the search box).
+    HomePanel(bool),
+    /// Press the service's own Skip button on the ad now playing (only when it offers one).
+    SkipAd(Option<Svc>),
+    /// Move the playing track to this second (only offered when the page takes a seek).
+    Seek(f64),
+    /// Play a track from the listening history again, by its service link.
+    Replay { svc: Svc, link: String },
+    /// Open item `idx` of read `id` of a service's home picks.
+    OpenPick { svc: Svc, id: u32, idx: u32 },
+    ClearHistory,
     /// Search both services (already cleaned).
     Search(String),
     /// The text to search right away (typing paused, or Enter), replacing an older running search.
@@ -227,10 +273,23 @@ pub fn parse_frame(body: &str) -> Option<FrameCmd> {
         "next" => FrameCmd::Next(svc()),
         "previous" => FrameCmd::Previous(svc()),
         "mute" => FrameCmd::Mute(svc()?),
+        "volume" => FrameCmd::Volume { svc: svc()?, v: v.get("v")?.as_f64().filter(|x| x.is_finite())?.clamp(0.0, 1.0) },
         "home" => FrameCmd::Home(svc()?),
         "setting" => FrameCmd::Setting { name: v.get("name")?.as_str()?.to_string(), value: v.get("value")?.as_bool()? },
         "settings" => FrameCmd::SettingsPanel(v.get("open")?.as_bool()?),
-        "searchPanel" => FrameCmd::SearchPanel(v.get("open")?.as_bool()?),
+        "homePanel" | "searchPanel" => FrameCmd::HomePanel(v.get("open")?.as_bool()?),
+        "skipAd" => FrameCmd::SkipAd(svc()),
+        "seek" => FrameCmd::Seek(v.get("t")?.as_f64().filter(|t| t.is_finite() && *t >= 0.0)?),
+        "replay" => {
+            let s = svc()?;
+            FrameCmd::Replay { svc: s, link: track_link(s, v.get("link")?.as_str()?)? }
+        }
+        "openPick" => FrameCmd::OpenPick {
+            svc: svc()?,
+            id: u32::try_from(v.get("id")?.as_u64()?).ok()?,
+            idx: u32::try_from(v.get("idx")?.as_u64()?).ok()?,
+        },
+        "clearHistory" => FrameCmd::ClearHistory,
         "search" => FrameCmd::Search(search::clean_query(v.get("q")?.as_str()?)?),
         "searchNow" => FrameCmd::SearchNow(search::clean_query(v.get("q")?.as_str()?)?),
         "pick" => FrameCmd::Pick {
@@ -312,7 +371,8 @@ mod tests {
                 title: "Song".into(),
                 artist: "A".into(),
                 album: "B".into(),
-                artwork: Some("https://i.scdn.co/300".into())
+                artwork: Some("https://i.scdn.co/300".into()),
+                link: None,
             }))
         );
     }
@@ -407,10 +467,60 @@ mod tests {
         assert_eq!(parse_frame(r#"{"cmd":"searchNow","q":"hope"}"#), Some(FrameCmd::SearchNow("hope".into())));
         assert_eq!(parse_frame(r#"{"cmd":"searchNow","q":"  "}"#), None);
         assert_eq!(parse_frame(r#"{"cmd":"search","q":"   "}"#), None, "empty query refused");
-        assert_eq!(parse_frame(r#"{"cmd":"searchPanel","open":true}"#), Some(FrameCmd::SearchPanel(true)));
+        assert_eq!(parse_frame(r#"{"cmd":"searchPanel","open":true}"#), Some(FrameCmd::HomePanel(true)));
+        assert_eq!(parse_frame(r#"{"cmd":"homePanel","open":false}"#), Some(FrameCmd::HomePanel(false)));
         assert_eq!(parse_frame(r#"{"cmd":"pick","svc":"ytm","id":3,"idx":7}"#), Some(FrameCmd::Pick { svc: Svc::Ytm, id: 3, idx: 7 }));
         assert_eq!(parse_frame(r#"{"cmd":"pick","svc":"ytm","id":3}"#), None);
         assert_eq!(parse_frame(r#"{"cmd":"pick","svc":"x","id":3,"idx":1}"#), None);
+    }
+
+    #[test]
+    fn track_links_only_in_the_services_own_shapes() {
+        assert_eq!(track_link(Svc::Ytm, "watch?v=dQw4w9WgXcQ").as_deref(), Some("watch?v=dQw4w9WgXcQ"));
+        assert_eq!(track_link(Svc::Ytm, "watch?v=a_b-c1"), Some("watch?v=a_b-c1".into()));
+        assert_eq!(track_link(Svc::Spotify, "/track/4uLU6hMCjMI75M1A2tKUQC").as_deref(), Some("/track/4uLU6hMCjMI75M1A2tKUQC"));
+        assert!(track_link(Svc::Spotify, "/episode/0Q86acNRm6V9GYx55SXKwf").is_some());
+        for bad in ["https://evil.example/watch?v=abcdefg", "watch?v=abc", "watch?v=abcdefg&next=//evil", "watch?v=abc/../../x", "/watch?v=abcdefg", "javascript:alert(1)", ""] {
+            assert_eq!(track_link(Svc::Ytm, bad), None, "{bad}");
+        }
+        for bad in ["/track/abc_def12", "/track/abc", "/album/4uLU6hMCjMI75M1A2tKUQC", "//evil.example/track/abcdefg", "/track/abcdefg?x=1", "watch?v=dQw4w9WgXcQ"] {
+            assert_eq!(track_link(Svc::Spotify, bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn meta_carries_a_checked_link() {
+        let (_, m) = parse_page(r#"{"svc":"spotify","type":"meta","data":{"title":"T","artist":"A","link":"/track/abcdef123"}}"#).unwrap();
+        let PageMsg::Meta(Some(t)) = m else { panic!() };
+        assert_eq!(t.link.as_deref(), Some("/track/abcdef123"));
+        let (_, m) = parse_page(r#"{"svc":"spotify","type":"meta","data":{"title":"T","link":"https://evil.example/"}}"#).unwrap();
+        let PageMsg::Meta(Some(t)) = m else { panic!() };
+        assert_eq!(t.link, None);
+    }
+
+    #[test]
+    fn parses_skippable_ads_and_picks() {
+        assert_eq!(parse_page(r#"{"svc":"ytm","type":"adskip","data":{"skippable":true}}"#).map(|x| x.1), Some(PageMsg::AdSkippable(true)));
+        assert!(parse_page(r#"{"svc":"ytm","type":"adskip","data":{}}"#).is_none());
+        let items: Vec<String> = (0..30).map(|i| format!(r#"{{"kind":"album","title":"p{i}","subtitle":"s","art":"https://x/{i}","idx":{i}}}"#)).collect();
+        let (_, m) = parse_page(&format!(r#"{{"svc":"spotify","type":"picks","data":{{"v":2,"items":[{},{{"title":"","idx":99}}]}}}}"#, items.join(","))).unwrap();
+        let PageMsg::Picks { v, items } = m else { panic!("{m:?}") };
+        assert_eq!(v, 2);
+        assert_eq!(items.len(), MAX_PICKS);
+        assert_eq!((items[0].kind, items[0].title.as_str()), (Kind::Album, "p0"));
+        assert!(parse_page(r#"{"svc":"spotify","type":"picks","data":{"items":[]}}"#).is_none(), "no read count");
+    }
+
+    #[test]
+    fn parses_home_commands() {
+        assert_eq!(parse_frame(r#"{"cmd":"skipAd"}"#), Some(FrameCmd::SkipAd(None)));
+        assert_eq!(parse_frame(r#"{"cmd":"skipAd","svc":"ytm"}"#), Some(FrameCmd::SkipAd(Some(Svc::Ytm))));
+        assert_eq!(parse_frame(r#"{"cmd":"replay","svc":"ytm","link":"watch?v=abcdefg"}"#), Some(FrameCmd::Replay { svc: Svc::Ytm, link: "watch?v=abcdefg".into() }));
+        assert_eq!(parse_frame(r#"{"cmd":"replay","svc":"spotify","link":"watch?v=abcdefg"}"#), None, "link of the other service");
+        assert_eq!(parse_frame(r#"{"cmd":"replay","svc":"ytm","link":"https://evil.example/"}"#), None);
+        assert_eq!(parse_frame(r#"{"cmd":"openPick","svc":"spotify","id":4,"idx":2}"#), Some(FrameCmd::OpenPick { svc: Svc::Spotify, id: 4, idx: 2 }));
+        assert_eq!(parse_frame(r#"{"cmd":"openPick","svc":"spotify","id":4}"#), None);
+        assert_eq!(parse_frame(r#"{"cmd":"clearHistory"}"#), Some(FrameCmd::ClearHistory));
     }
 
     #[test]
@@ -419,5 +529,22 @@ mod tests {
         assert_eq!(scheme_host("https://a.b?x"), Some(("https".into(), "a.b".into())));
         assert_eq!(scheme_host("https:///x"), None);
         assert_eq!(scheme_host("nothing"), None);
+    }
+
+    #[test]
+    fn parses_volume() {
+        assert_eq!(parse_frame(r#"{"cmd":"volume","svc":"spotify","v":0.4}"#), Some(FrameCmd::Volume { svc: Svc::Spotify, v: 0.4 }));
+        assert_eq!(parse_frame(r#"{"cmd":"volume","svc":"ytm","v":3}"#), Some(FrameCmd::Volume { svc: Svc::Ytm, v: 1.0 }));
+        assert_eq!(parse_frame(r#"{"cmd":"volume","svc":"ytm","v":-2}"#), Some(FrameCmd::Volume { svc: Svc::Ytm, v: 0.0 }));
+        assert_eq!(parse_frame(r#"{"cmd":"volume","svc":"ytm","v":"loud"}"#), None);
+        assert_eq!(parse_frame(r#"{"cmd":"volume","v":0.5}"#), None, "needs a service");
+    }
+
+    #[test]
+    fn parses_seek() {
+        assert_eq!(parse_frame(r#"{"cmd":"seek","t":42.5}"#), Some(FrameCmd::Seek(42.5)));
+        assert_eq!(parse_frame(r#"{"cmd":"seek","t":-1}"#), None);
+        assert_eq!(parse_frame(r#"{"cmd":"seek","t":"soon"}"#), None);
+        assert_eq!(parse_frame(r#"{"cmd":"seek"}"#), None);
     }
 }

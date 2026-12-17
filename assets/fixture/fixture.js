@@ -29,6 +29,7 @@
   const tracks = [
     { title: 'Fixture One', freq: 330 }, { title: 'Fixture Two', freq: 392 }, { title: 'Fixture Three', freq: 440 },
   ].map((t, i) => Object.assign(t, {
+    id: 'fixture0' + (i + 1),
     artist: 'Test tones (' + svc + ')', album: 'Duetport fixtures',
     src: wav(30, t.freq, 0.02), art: 'http://fixture.localhost/art-' + (i + 1) + '.svg',
   }));
@@ -39,6 +40,18 @@
   let i = 0;
   let inAd = false;
   let adTimer = 0;
+  // The playing item's id, as each site exposes it: YouTube Music's player element answers
+  // getVideoData(); Spotify's now-playing bar links the album, highlighting the track.
+  let playingId = tracks[0].id;
+  const player = document.createElement('div');
+  player.id = 'movie_player';
+  player.getVideoData = () => ({ video_id: playingId });
+  const npw = document.createElement('div');
+  npw.setAttribute('data-testid', 'now-playing-widget');
+  const npLink = document.createElement('a');
+  npLink.setAttribute('data-testid', 'context-item-link');
+  npw.appendChild(npLink);
+  $('now').append(player, npw);
 
   const setMeta = (m) => {
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -47,6 +60,9 @@
     });
     $('title').textContent = m.title; $('artist').textContent = m.artist;
     $('art').src = m.art || 'art-ad.svg';
+    playingId = m.id || 'fixtureads';
+    npLink.setAttribute('href', '/album/fixturealbum?highlight=spotify:track:' + playingId);
+    npLink.textContent = m.title;
   };
   const load = (k, autoplay) => {
     i = (k + tracks.length) % tracks.length;
@@ -65,14 +81,31 @@
   ms.setActionHandler('pause', () => audio.pause());
   ms.setActionHandler('nexttrack', () => { if (!inAd) load(i + 1, true); });
   ms.setActionHandler('previoustrack', () => { if (!inAd) load(i - 1, true); });
+  // Like the real sites: YouTube Music's page takes seeks, Spotify's clears its seek handlers.
+  if (svc === 'ytm') ms.setActionHandler('seekto', (d) => { if (!inAd) audio.currentTime = d.seekTime; });
 
   // Fake ad: pauses the song, plays an ad-shaped item for `seconds`, then resumes the song.
-  const ad = (seconds) => {
+  // `skippable` (YouTube Music only): a Skip button shows after 1.5 s, like YouTube's own, and
+  // ends the ad when pressed. 'strict': the button only takes a real (trusted) click, as YouTube's
+  // own button was seen to do, so a scripted press does nothing.
+  let skipTimer = 0;
+  let skipped = 0;
+  const ad = (seconds, skippable) => {
     if (inAd) return;
     inAd = true;
     const resumeAt = audio.currentTime;
     const song = i;
     audio.src = wav(seconds, 660, 0.02);
+    const end = () => {
+      clearTimeout(adTimer); clearTimeout(skipTimer);
+      if (!inAd) return;
+      inAd = false;
+      document.body.classList.remove('ad-showing');
+      for (const id of ['ad-hint', 'ad-skip']) { const h = document.getElementById(id); if (h) h.remove(); }
+      load(song, false);
+      audio.currentTime = resumeAt;
+      audio.play();
+    };
     if (svc === 'spotify') {
       setMeta({ title: 'Advertisement', artist: '' });
       const hint = document.createElement('a');
@@ -82,18 +115,20 @@
     } else {
       setMeta({ title: 'Fixture sponsor', artist: 'Example Advertiser' });
       document.body.classList.add('ad-showing');
+      if (skippable) {
+        skipTimer = setTimeout(() => {
+          const b = document.createElement('button');
+          b.id = 'ad-skip';
+          b.className = 'ytp-skip-ad-button';
+          b.textContent = 'Skip';
+          b.addEventListener('click', (e) => { if (skippable === 'strict' && !e.isTrusted) return; skipped++; end(); });
+          $('now').appendChild(b);
+        }, 1500);
+      }
     }
     audio.play();
     clearTimeout(adTimer);
-    adTimer = setTimeout(() => {
-      inAd = false;
-      document.body.classList.remove('ad-showing');
-      const h = document.getElementById('ad-hint');
-      if (h) h.remove();
-      load(song, false);
-      audio.currentTime = resumeAt;
-      audio.play();
-    }, seconds * 1000);
+    adTimer = setTimeout(end, seconds * 1000);
   };
 
   $('play').addEventListener('click', () => audio.play());
@@ -110,8 +145,12 @@
   const playTitle = (title) => {
     if (inAd) return;
     i = 0; audio.src = tracks[0].src;
-    setMeta({ title, artist: 'Search result (' + svc + ')', album: '', art: tracks[0].art });
+    setMeta({ title, artist: 'Search result (' + svc + ')', album: '', art: tracks[0].art, id: 'fixturesearch' });
     audio.play();
+  };
+  const playId = (id) => {
+    const k = tracks.findIndex((x) => x.id === id);
+    if (k >= 0 && !inAd) load(k, true);
   };
   const el = (tag, attrs, text, kids) => {
     const e = document.createElement(tag);
@@ -187,6 +226,44 @@
     results.append(top, tracks2, albums);
   };
 
+  // Home shelves, shaped like each site's home page. YouTube Music: carousel shelves of two-row
+  // items; Spotify: cards with a title, a subtitle, a link and (for some) their own Play button.
+  const renderHome = () => {
+    results.replaceChildren();
+    if (svc === 'ytm') {
+      const shelf = el('ytmusic-carousel-shelf-renderer');
+      const items = [['Fixture Two', 'Song • Test tones', 'watch?v=fixture02', 2], ['Home album', 'Album • Test tones • 2026', 'browse/MPREfxhome', 3],
+        ['Fixture mix', 'Playlist • Duetport', 'playlist?list=fxmix', 1], ['Test tones', 'Artist • 3 listeners', 'channel/UCfxtones', 2]];
+      for (const [title, sub, href, n] of items) {
+        shelf.appendChild(el('ytmusic-two-row-item-renderer', {}, null, [
+          art(n),
+          el('div', { class: 'title' }, null, [el('a', { href, 'data-title': title }, title)]),
+          el('div', { class: 'subtitle' }, sub),
+        ]));
+      }
+      results.appendChild(shelf);
+    } else {
+      const shelf = el('section', { 'aria-label': 'Made for you' });
+      const cards = [['Home album', 'Test tones', '/album/fxhome', 3], ['Daily fixture mix', 'Made for you', '/playlist/fxmix', 1],
+        ['Test tones', 'Artist', '/artist/fxtones', 2], ['Fixture Two', 'Test tones', '/track/fixture02', 2]];
+      for (const [title, sub, href, n] of cards) {
+        shelf.appendChild(el('div', { 'data-encore-id': 'card' }, null, [
+          art(n), el('a', { href }, null, [el('span', { 'data-encore-id': 'cardTitle' }, title)]),
+          el('div', { 'data-encore-id': 'cardSubtitle' }, sub),
+        ]));
+      }
+      results.appendChild(shelf);
+    }
+    setPage('home');
+  };
+  // Spotify's track page: the track and its own Play button in the action bar.
+  const renderTrackPage = (id) => {
+    results.replaceChildren(el('h2', {}, 'A track page'), el('div', { 'data-testid': 'action-bar-row' }, null, [
+      el('button', { 'data-testid': 'play-button', 'data-track': id }, 'Play'),
+    ]));
+    setPage('track');
+  };
+
   if (svc === 'ytm') {
     const box = el('ytmusic-search-box', {}, null, [el('input', { placeholder: 'Search (stand-in)' })]);
     box.addEventListener('keypress', (e) => {
@@ -201,6 +278,8 @@
     $('searchbox').appendChild(box);
   } else {
     window.addEventListener('popstate', () => {
+      const tr = /^\/track\/(\w+)$/.exec(location.pathname);
+      if (tr) { setTimeout(() => renderTrackPage(tr[1]), 300); return; }
       const m = /^\/search\/(.+)$/.exec(location.pathname);
       if (!m) return;
       searches++;
@@ -210,12 +289,16 @@
   }
   // The sites' own links and play buttons: songs play, anything else "opens its page" in place.
   results.addEventListener('click', (e) => {
+    const tb = e.target.closest('button[data-track]');
+    if (tb) { playId(tb.getAttribute('data-track')); return; }
     const b = e.target.closest('button[data-title]');
     if (b) { playTitle(b.getAttribute('data-title')); return; }
     const a = e.target.closest('a[href]');
     if (!a) return;
     e.preventDefault();
     const href = a.getAttribute('href');
+    const own = /^watch\?v=(fixture0\d)$/.exec(href) || /^\/track\/(fixture0\d)$/.exec(href);
+    if (own) { playId(own[1]); return; }
     if (/^watch/.test(href)) { playTitle(a.getAttribute('data-title') || a.textContent); return; }
     const kind = /album|MPRE/.test(href) ? 'album' : /artist|channel/.test(href) ? 'artist' : 'other';
     history.pushState({}, '', svc === 'spotify' ? href : 'service.html?svc=ytm&page=' + kind);
@@ -223,6 +306,9 @@
     results.replaceChildren(el('h2', {}, 'A ' + kind + ' page'));
   });
 
-  window.__fixture = Object.freeze({ ad, state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches }) });
-  load(0, false);
+  window.__fixture = Object.freeze({ ad, state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches, skipped }) });
+  // A watch address plays that track at once, like the real site; the home address shows home.
+  const watching = location.pathname === '/watch' && tracks.findIndex((x) => x.id === new URLSearchParams(location.search).get('v'));
+  if (watching !== false && watching >= 0) { load(watching, true); setPage('watch'); } else load(0, false);
+  if (location.pathname === '/') renderHome();
 })();
