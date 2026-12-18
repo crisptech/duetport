@@ -178,6 +178,7 @@
     const from = likeFrom;
     likeFrom = null;
     if (srch && srch.mode === 'like') { srch = null; stopWatching(); }
+    try { if (SVC.likeEnd) SVC.likeEnd(); } catch (_) { /* page changed */ }
     if (!from) return;
     // One step back per search it made (the user may have changed the words), at most 3.
     let tries = 0;
@@ -191,22 +192,25 @@
   };
   let saving = null;
   const likeDone = (ok) => { if (saving) { post('likeSaved', { id: saving.id, idx: saving.idx, ok }); saving = null; } };
+  // Presses the match's like button once. A row may not have drawn its button yet (Spotify draws
+  // it only for a hovered row, and likeOf has just asked for it): the next poll tries again.
+  const tryLike = () => {
+    const l = likeOf(saving.it);
+    if (l && l.liked) { likeDone(true); return; }
+    if (l && !saving.clicked) {
+      saving.clicked = true;
+      try { l.button.click(); } catch (_) { likeDone(false); }
+    } else if (Date.now() > saving.until) likeDone(false);
+  };
   const likePick = (a) => {
     if (!a || a.id !== likeFound.id || saving) return;
     let it = likeFound.items[a.idx];
     if (it && typeof a.title === 'string' && it.title !== a.title) it = likeFound.items.find((x) => x.title === a.title);
-    saving = { id: a.id, idx: a.idx, it, until: Date.now() + LIKE_WAIT_MS };
-    const l = likeOf(it);
-    if (!l) { likeDone(false); return; }
-    if (l.liked) { likeDone(true); return; }
-    try { l.button.click(); } catch (_) { likeDone(false); }
+    saving = { id: a.id, idx: a.idx, it, until: Date.now() + LIKE_WAIT_MS, clicked: false };
+    if (!it) { likeDone(false); return; }
+    tryLike();
   };
-  const likePoll = () => {
-    if (!saving) return;
-    const l = likeOf(saving.it);
-    if (l && l.liked) likeDone(true);
-    else if (Date.now() > saving.until) likeDone(false);
-  };
+  const likePoll = () => { if (saving) tryLike(); };
 
   let lastSigned;
   const checkAccount = () => {
@@ -277,8 +281,17 @@
   let watcher = null;
   const stopWatching = () => { if (watcher) { watcher.disconnect(); watcher = null; } };
   // A like search (mode 'like') lists only songs the page shows a like button for, top 5.
+  // Spotify draws a row's like button only while the row is hovered; likeOf asks for it, and it
+  // shows a moment later. Until then (at most LIKE_DRAW_MS) the list is not sent as settled, so
+  // a search whose rows are still drawing their buttons is not reported as "no songs found".
+  const LIKE_DRAW_MS = 2500;
   const sendMatches = (items, done) => {
-    const songs = items.filter((it) => it.kind === 'song' && likeOf(it)).slice(0, 5);
+    const all = items.filter((it) => it.kind === 'song');
+    const songs = all.filter((it) => likeOf(it)).slice(0, 5);
+    if (done && songs.length < Math.min(5, all.length) && Date.now() - srch.changed < LIKE_DRAW_MS) done = false;
+    const s = songs.map((it) => (it.href || it.title) + (likeOf(it).liked ? '+' : '')).join(String.fromCharCode(10));
+    if (s === srch.sentLike && (!done || srch.settled)) return;
+    srch.sentLike = s;
     likeFound = { id: srch.id, items: songs };
     post('likeResults', { id: srch.id, done, items: songs.map((it, idx) => ({ title: it.title, subtitle: it.subtitle || '', art: it.art || null, explicit: !!it.explicit, liked: !!likeOf(it).liked, idx })) });
     if (done) srch.settled = true;
@@ -311,6 +324,9 @@
       return;
     }
     if (fromPoll && !srch.settled && now - srch.changed >= SETTLE_MS) send(items, true);
+    // A like list also changes when a row draws its like button, which sig() does not show;
+    // sendMatches posts only a changed list.
+    else if (srch.mode === 'like') send(items, srch.settled);
   };
   const searchStart = (a, mode) => {
     if (!a || typeof a.q !== 'string') return;

@@ -245,13 +245,21 @@
     results.replaceChildren();
     const grid = el('div', { role: 'grid' });
     const rows = [['top song', '/track/fxtop', 'Song', 1], ['song one', '/track/fx0', 'Song', 2], ['song two', '/track/fx1', 'Song', 3], ['album', '/album/fx', 'Album', 3]];
-    const add = ([name, href, kind, n]) => grid.appendChild(el('div', { role: 'row' }, null, [
-      el('div', { 'data-testid': 'entity-image' }, null, [art(n)]),
-      el('a', { href }, null, [el('span', { 'data-testid': 'title' }, q + ' ' + name)]),
-      // "song one" carries Spotify's bare "E" tag in its subtitle.
-      el('span', { 'data-testid': 'subtitle' }, null, (name === 'song one' ? [el('span', {}, 'E')] : []).concat([el('span', {}, kind), el('a', { href: '/artist/fx' }, 'Test tones')])),
-      el('button', { 'aria-label': 'Play ' + q + ' ' + name, 'data-title': q + ' ' + name }, '>'),
-    ].concat(kind === 'Song' ? [spotifyLike(q + ' ' + name)] : [])));
+    const add = ([name, href, kind, n]) => {
+      const row = grid.appendChild(el('div', { role: 'row' }, null, [
+        el('div', { 'data-testid': 'entity-image' }, null, [art(n)]),
+        el('a', { href }, null, [el('span', { 'data-testid': 'title' }, q + ' ' + name)]),
+        // "song one" carries Spotify's bare "E" tag in its subtitle.
+        el('span', { 'data-testid': 'subtitle' }, null, (name === 'song one' ? [el('span', {}, 'E')] : []).concat([el('span', {}, kind), el('a', { href: '/artist/fx' }, 'Test tones')])),
+        el('button', { 'aria-label': 'Play ' + q + ' ' + name, 'data-title': q + ' ' + name }, '>'),
+      ]));
+      // A song row's like button is only drawn while the pointer is over the row (seen
+      // 2026-12-18), a moment after it enters, and taken away when it leaves.
+      if (kind !== 'Song') return;
+      let shown = null;
+      row.addEventListener('mouseover', () => { if (!shown) shown = setTimeout(() => { if (shown) row.appendChild(spotifyLike(q + ' ' + name)); }, 120); });
+      row.addEventListener('mouseleave', () => { clearTimeout(shown); shown = null; const b = row.querySelector('button[aria-checked]'); if (b) b.remove(); });
+    };
     // "song one" is in Liked Songs already.
     liked.add(q + ' song one');
     rows.slice(0, 2).forEach(add);

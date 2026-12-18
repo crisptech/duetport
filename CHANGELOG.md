@@ -4,6 +4,12 @@ All notable changes to Duetport are listed here. Versions follow [Semantic Versi
 
 ## Unreleased
 
+## 0.4.1 - 2026-12-18
+
+Liking a song on Spotify from the list works again.
+
+- Fixed: the green heart's list often said "No songs found on Spotify" for songs Spotify has. Spotify now shows a song's like button only while the pointer is over its row, and Duetport waited for buttons that never appeared. Duetport now has each row draw its button (nothing is pressed) and waits up to 2.5 s for them. On the real site, 27 of 27 song rows for a search showed their like button (0 before); in the built-in checks the list shows 3 of 3 matches in 2.2 s (0 before) and a picked match is liked in 1.2 s.
+
 ## 0.4.0 - 2026-12-17
 
 Like songs in either service from the player.

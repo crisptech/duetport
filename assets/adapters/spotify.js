@@ -27,6 +27,30 @@
     const b = root && root.isConnected && root.querySelector('button[aria-checked]');
     return b ? { button: b, liked: b.getAttribute('aria-checked') === 'true' } : null;
   };
+  // A search row only gets its like button while the pointer is over it (seen 2026-12-18:
+  // rows held just Play and More options until a mouseover, then "Add to Liked Songs"). The
+  // view is hidden during a like search, so the row is told the pointer came in; that draws
+  // the button a moment later and presses nothing. They are let go when the like list closes.
+  const hovered = new Map();
+  const hover = (row) => {
+    const now = Date.now();
+    if (now - (hovered.get(row) || 0) < 1000) return;
+    hovered.set(row, now);
+    for (const type of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter']) {
+      const Ev = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+      row.dispatchEvent(new Ev(type, { bubbles: type.endsWith('over'), cancelable: true, view: window }));
+    }
+  };
+  const unhover = () => {
+    for (const row of hovered.keys()) {
+      if (!row.isConnected) continue;
+      for (const type of ['pointerout', 'pointerleave', 'mouseout', 'mouseleave']) {
+        const Ev = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+        row.dispatchEvent(new Ev(type, { bubbles: type.endsWith('out'), cancelable: true, view: window }));
+      }
+    }
+    hovered.clear();
+  };
   let playTimer = 0;
 
   return {
@@ -57,8 +81,11 @@
         const a = document.querySelector('main a[href="' + CSS.escape(it.href) + '"]');
         it.row = a && a.closest('[role="row"], [data-testid="tracklist-row"]');
       }
-      return likeIn(it.row);
+      const l = likeIn(it.row);
+      if (!l && it.row && it.row.isConnected) hover(it.row);
+      return l;
     },
+    likeEnd() { unhover(); },
     // Opens the track's page in place, then presses that page's own Play button.
     play(link) {
       if (!TRACK.test(link)) return;
