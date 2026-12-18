@@ -20,6 +20,13 @@
   const SHELVES = [['artists', 2], ['albums', 3], ['playlists', 3], ['podcasts', 2], ['episodes', 2], ['audiobooks', 1]];
 
   const TRACK = /^\/(track|episode)\/[A-Za-z0-9]{6,40}$/;
+  // The "Add to Liked Songs" button (seen 2026-12-17, signed in): the only button with
+  // aria-checked in a search row and in the now-playing bar. Checked = in Liked Songs (its label
+  // then reads "Add to playlist", and pressing it opens that dialog instead of unliking).
+  const likeIn = (root) => {
+    const b = root && root.isConnected && root.querySelector('button[aria-checked]');
+    return b ? { button: b, liked: b.getAttribute('aria-checked') === 'true' } : null;
+  };
   let playTimer = 0;
 
   return {
@@ -40,6 +47,17 @@
         if (m) return '/' + m[1] + '/' + m[2];
       }
       return null;
+    },
+    likeNow() {
+      return likeIn(document.querySelector('[data-testid="now-playing-widget"]'));
+    },
+    // The row may have been redrawn since it was listed: find it again by its link.
+    likeOf(it) {
+      if ((!it.row || !it.row.isConnected) && it.href) {
+        const a = document.querySelector('main a[href="' + CSS.escape(it.href) + '"]');
+        it.row = a && a.closest('[role="row"], [data-testid="tracklist-row"]');
+      }
+      return likeIn(it.row);
     },
     // Opens the track's page in place, then presses that page's own Play button.
     play(link) {
@@ -102,7 +120,7 @@
         // Artists (or a playlist's owner) are links in the subtitle; else its plain text.
         const people = sub ? Array.from(sub.querySelectorAll('a[href^="/artist/"], a[href^="/user/"], a[href^="/show/"]')).map((x) => t(x.textContent)).filter(Boolean) : [];
         const plain = sub ? Array.from(sub.childNodes).map((n) => t(n.textContent)).filter((s) => s && s !== 'E' && s.toLowerCase() !== kind) : [];
-        items.push({ kind, title, subtitle: dots(people.length ? people.join(', ') : plain.join(' • ')), art: imgOf(row), explicit: isExplicit(row, sub), href, a, play: row.querySelector('button[aria-label^="Play"]') });
+        items.push({ kind, title, subtitle: dots(people.length ? people.join(', ') : plain.join(' • ')), art: imgOf(row), explicit: isExplicit(row, sub), href, a, row, play: row.querySelector('button[aria-label^="Play"]') });
         if (items.length >= 18) break;
       }
       // Signed out: a top result card, a song list and one shelf per kind.
@@ -117,7 +135,7 @@
         const a = row.querySelector('a[href^="/track/"]');
         if (!a) continue;
         const by = Array.from(row.querySelectorAll('a[href^="/artist/"]')).map((x) => t(x.textContent)).filter(Boolean);
-        items.push({ kind: 'song', title: t(a.textContent), subtitle: by.join(', '), art: imgOf(row), explicit: isExplicit(row), href: a.getAttribute('href'), a, play: row.querySelector('button[aria-label^="Play"], [data-testid="play-button"]') });
+        items.push({ kind: 'song', title: t(a.textContent), subtitle: by.join(', '), art: imgOf(row), explicit: isExplicit(row), href: a.getAttribute('href'), a, row, play: row.querySelector('button[aria-label^="Play"], [data-testid="play-button"]') });
       }
       for (const [name, n] of top ? SHELVES : []) {
         const shelf = main.querySelector('[data-testid="' + name + '-search-entity-shelf"]');

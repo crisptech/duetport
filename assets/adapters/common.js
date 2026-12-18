@@ -8,7 +8,8 @@
 // Called as common(CFG, SVC): CFG = { svc, hosts, theme, css }, SVC = the service file's object
 // with adHint(), signedIn(), search(q), collect(q) and open(item), and optionally link() (the
 // playing track's own link), adSkip() (the site's own Skip button, when it is up), play(link)
-// (open a track link and start it) and picks() (what the site's home page shows).
+// (open a track link and start it), picks() (what the site's home page shows), likeNow() (the
+// playing song's like button: { button, liked }) and likeOf(item) (a search result's).
 (function (CFG, SVC) {
   'use strict';
   if (window.top !== window) return;
@@ -32,10 +33,12 @@
     link: linkNow(),
   } : null;
   let lastMeta = '';
+  let lastLiked;
   const sendMeta = () => {
     const m = metaOf(ms && ms.metadata);
     const j = JSON.stringify(m);
-    if (j !== lastMeta) { lastMeta = j; post('meta', m); }
+    // A new song forgets its liked state on the host's side: say it again on the next check.
+    if (j !== lastMeta) { lastMeta = j; post('meta', m); lastLiked = undefined; }
   };
   let lastActions = '';
   const sendActions = later(() => {
@@ -150,6 +153,61 @@
     const s = a && !!skipButton();
     if (s !== lastSkip) { lastSkip = s; post('adskip', { skippable: s }); }
   };
+  // ---- Likes --------------------------------------------------------------------------------
+  // Only the user's click on a heart presses a like button, and only one that is not pressed
+  // yet: pressing it again would undo the like (or open Spotify's playlist dialog).
+  const likeNow = () => { try { return SVC.likeNow ? SVC.likeNow() : null; } catch (_) { return null; } };
+  const likeOf = (it) => { try { return it && SVC.likeOf ? SVC.likeOf(it) : null; } catch (_) { return null; } };
+  const checkLiked = () => {
+    const l = lastAd ? null : likeNow();
+    const v = l ? !!l.liked : null;
+    if (v !== lastLiked) { lastLiked = v; post('liked', { liked: v }); }
+  };
+  const likePlaying = () => {
+    const l = !lastAd && likeNow();
+    if (l && !l.liked) l.button.click();
+    for (const ms of [300, 1000, 2500]) setTimeout(checkLiked, ms);
+  };
+  // A like on a picked match; the host polls ('likePoll') until it shows or LIKE_WAIT_MS pass.
+  const LIKE_WAIT_MS = 4000;
+  let likeFound = { id: 0, items: [] };
+  // Where the page was before a like search moved it to the site's search page; it goes back
+  // there when the like list closes, so the user finds the page as they left it.
+  let likeFrom = null;
+  const likeEnd = () => {
+    const from = likeFrom;
+    likeFrom = null;
+    if (srch && srch.mode === 'like') { srch = null; stopWatching(); }
+    if (!from) return;
+    // One step back per search it made (the user may have changed the words), at most 3.
+    let tries = 0;
+    const step = () => {
+      if (location.href === from || tries++ >= 3) return;
+      const popped = () => { removeEventListener('popstate', popped); setTimeout(step, 50); };
+      addEventListener('popstate', popped);
+      history.back();
+    };
+    step();
+  };
+  let saving = null;
+  const likeDone = (ok) => { if (saving) { post('likeSaved', { id: saving.id, idx: saving.idx, ok }); saving = null; } };
+  const likePick = (a) => {
+    if (!a || a.id !== likeFound.id || saving) return;
+    let it = likeFound.items[a.idx];
+    if (it && typeof a.title === 'string' && it.title !== a.title) it = likeFound.items.find((x) => x.title === a.title);
+    saving = { id: a.id, idx: a.idx, it, until: Date.now() + LIKE_WAIT_MS };
+    const l = likeOf(it);
+    if (!l) { likeDone(false); return; }
+    if (l.liked) { likeDone(true); return; }
+    try { l.button.click(); } catch (_) { likeDone(false); }
+  };
+  const likePoll = () => {
+    if (!saving) return;
+    const l = likeOf(saving.it);
+    if (l && l.liked) likeDone(true);
+    else if (Date.now() > saving.until) likeDone(false);
+  };
+
   let lastSigned;
   const checkAccount = () => {
     let s = null;
@@ -172,7 +230,7 @@
   };
 
   // ---- Timers (cheap; a hidden page that plays audio is not throttled) -------------------------
-  setInterval(() => { sendMeta(); checkAd(); }, 1000);
+  setInterval(() => { sendMeta(); checkAd(); checkLiked(); }, 1000);
   setInterval(() => {
     checkAccount();
     checkPicks();
@@ -218,7 +276,15 @@
   let found = { id: 0, items: [] };
   let watcher = null;
   const stopWatching = () => { if (watcher) { watcher.disconnect(); watcher = null; } };
+  // A like search (mode 'like') lists only songs the page shows a like button for, top 5.
+  const sendMatches = (items, done) => {
+    const songs = items.filter((it) => it.kind === 'song' && likeOf(it)).slice(0, 5);
+    likeFound = { id: srch.id, items: songs };
+    post('likeResults', { id: srch.id, done, items: songs.map((it, idx) => ({ title: it.title, subtitle: it.subtitle || '', art: it.art || null, explicit: !!it.explicit, liked: !!likeOf(it).liked, idx })) });
+    if (done) srch.settled = true;
+  };
   const send = (items, done) => {
+    if (srch.mode === 'like') { sendMatches(items, done); return; }
     found = { id: srch.id, items };
     post('results', { id: srch.id, done, items: items.map((it, idx) => ({ kind: it.kind, title: it.title, subtitle: it.subtitle || '', art: it.art || null, explicit: !!it.explicit, idx })) });
     if (done) srch.settled = true;
@@ -246,13 +312,14 @@
     }
     if (fromPoll && !srch.settled && now - srch.changed >= SETTLE_MS) send(items, true);
   };
-  const searchStart = (a) => {
+  const searchStart = (a, mode) => {
     if (!a || typeof a.q !== 'string') return;
+    if (mode === 'like' && likeFrom === null) likeFrom = location.href;
     stopWatching();
     let before = '';
     try { before = sig(SVC.collect(null)); } catch (_) { before = ''; }
-    srch = { id: a.id, q: a.q, before, last: null, changed: 0, at: Date.now(), seen: 0, settled: false };
-    try { SVC.search(a.q); } catch (_) { post('results', { id: a.id, error: 'This page cannot search right now' }); srch = null; return; }
+    srch = { id: a.id, q: a.q, mode: mode || 'search', before, last: null, changed: 0, at: Date.now(), seen: 0, settled: false };
+    try { SVC.search(a.q); } catch (_) { post(mode === 'like' ? 'likeResults' : 'results', { id: a.id, error: 'This page cannot search right now' }); srch = null; return; }
     // Coalesce bursts of DOM changes: at most one read per 60 ms; the host's poll catches the rest.
     watcher = new MutationObserver(() => {
       if (!srch) return;
@@ -299,6 +366,11 @@
       case 'searchPoll': searchPoll(); break;
       case 'pick': pickResult(arg); break;
       case 'openPick': openPick(arg); break;
+      case 'like': likePlaying(); break;
+      case 'likeSearch': searchStart(arg, 'like'); break;
+      case 'likePick': likePick(arg); break;
+      case 'likePoll': likePoll(); break;
+      case 'likeEnd': likeEnd(); break;
       case 'volume': if (arg) setLevel(arg.v); break;
       // Only through the page's own seek handler (offered only when it has one).
       case 'seek': {
@@ -311,8 +383,8 @@
       // Play a track again from its own link (Jump back in).
       case 'open': if (arg && typeof arg.link === 'string' && SVC.play) { try { SVC.play(arg.link); } catch (_) { /* page changed */ } } break;
       case 'resend':
-        lastMeta = ''; lastActions = ''; lastAd = null; lastSkip = null; lastSigned = undefined; lastPicks = '';
-        sendMeta(); sendActions(); sendPlayback(true); checkAd(); checkAccount(); applyTheme();
+        lastMeta = ''; lastActions = ''; lastAd = null; lastSkip = null; lastSigned = undefined; lastPicks = ''; lastLiked = undefined;
+        sendMeta(); sendActions(); sendPlayback(true); checkAd(); checkAccount(); checkLiked(); applyTheme();
         break;
     }
   };

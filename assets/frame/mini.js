@@ -25,6 +25,22 @@
       art.hidden = true; $('ico-play').toggleAttribute('hidden', false); $('ico-pause').toggleAttribute('hidden', true);
       $('next').disabled = true; $('prev').disabled = true;
     }
+    // Hearts: the playing service's own like, or (the other one) the main window's like list.
+    const can = !!(np && np.title && !np.inAd);
+    $('hearts').hidden = !can;
+    if (can) {
+      const L = S.likes || {};
+      document.querySelectorAll('.heart').forEach((b) => {
+        const k = b.dataset.svc;
+        const own = k === np.svc;
+        const name = k === 'ytm' ? 'YouTube Music' : 'Spotify';
+        const liked = own ? np.liked === true : !!(L.saved && L.saved[k]);
+        b.classList.toggle('liked', liked);
+        b.setAttribute('aria-pressed', liked ? 'true' : 'false');
+        b.title = own ? (liked ? 'In your liked songs on ' : 'Like on ') + name : liked ? 'Liked on ' + name + ' from here' : 'Find this song on ' + name + ' and like it';
+        b.setAttribute('aria-label', b.title);
+      });
+    }
     posAt = performance.now();
     tick();
   }
@@ -36,6 +52,7 @@
   }
   setInterval(() => { if (S && S.nowPlaying && S.nowPlaying.playing) tick(); }, 500);
 
+  document.querySelectorAll('.heart').forEach((b) => b.addEventListener('click', () => post({ cmd: 'like', svc: b.dataset.svc })));
   $('play').addEventListener('click', () => post({ cmd: 'toggle' }));
   $('skip-ad').addEventListener('click', () => post({ cmd: 'skipAd' }));
   $('next').addEventListener('click', () => post({ cmd: 'next' }));

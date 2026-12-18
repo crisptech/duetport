@@ -3,6 +3,7 @@
 //! Every message arrives as JSON over wry's IPC with the sending document's URL. Ad iframes and
 //! other frames can reach the same channel, so the URL is checked before anything is parsed.
 
+use crate::likes::{self, Match};
 use crate::search::{self, Hit, Kind};
 use crate::svc::{ServiceConfig, Svc};
 use serde_json::Value;
@@ -46,6 +47,13 @@ pub enum PageMsg {
     Results { id: u32, outcome: Result<Vec<Hit>, String>, done: bool },
     /// The user pressed the search shortcut (Ctrl+K) inside the page.
     SearchKey,
+    /// Whether the playing song is in the user's liked songs on this site (`None`: the page
+    /// shows no like button for it, e.g. signed out).
+    Liked(Option<bool>),
+    /// The songs this page lists for like search `id` (see `likes`).
+    LikeMatches { id: u32, outcome: Result<Vec<Match>, String>, done: bool },
+    /// Whether pressing the like button of match `idx` of like search `id` took.
+    LikeSaved { id: u32, idx: u32, ok: bool },
 }
 
 /// Splits `scheme://host[:port]/...` and returns (scheme, lowercased host).
@@ -176,6 +184,36 @@ fn parse_results(data: &Value) -> Option<PageMsg> {
     Some(PageMsg::Results { id, outcome: Ok(hits), done })
 }
 
+/// `{"id":2,"done":true,"items":[{"title":"..","subtitle":"..","art":"https://..","explicit":false,
+/// "liked":false,"idx":0}]}` or `{"id":2,"error":"..."}`.
+fn parse_like_matches(data: &Value) -> Option<PageMsg> {
+    let id = u32::try_from(data.get("id")?.as_u64()?).ok()?;
+    if let Some(e) = data.get("error").filter(|e| !e.is_null()) {
+        let e = text(e);
+        return Some(PageMsg::LikeMatches { id, outcome: Err(if e.is_empty() { "Search failed".into() } else { e }), done: true });
+    }
+    let matches = data
+        .get("items")?
+        .as_array()?
+        .iter()
+        .filter_map(|it| {
+            let title = text(&it["title"]);
+            let idx = u32::try_from(it["idx"].as_u64()?).ok().filter(|i| *i < 10_000)?;
+            (!title.is_empty()).then(|| Match {
+                title,
+                subtitle: text(&it["subtitle"]),
+                art: it["art"].as_str().and_then(image_url),
+                explicit: it["explicit"].as_bool().unwrap_or(false),
+                liked: it["liked"].as_bool().unwrap_or(false),
+                idx,
+            })
+        })
+        .take(likes::MAX_MATCHES)
+        .collect();
+    let done = data.get("done").and_then(Value::as_bool).unwrap_or(true);
+    Some(PageMsg::LikeMatches { id, outcome: Ok(matches), done })
+}
+
 /// Parses an adapter message body: `{"svc":"ytm","type":"meta","data":{...}}`.
 /// Returns the service the message claims and the message. Unknown types give `None`.
 pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
@@ -212,6 +250,13 @@ pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
         "theme" => PageMsg::Theme(data["applied"].as_bool()?),
         "results" => parse_results(&data)?,
         "key" if data["name"] == "search" => PageMsg::SearchKey,
+        "liked" => PageMsg::Liked(data["liked"].as_bool()),
+        "likeResults" => parse_like_matches(&data)?,
+        "likeSaved" => PageMsg::LikeSaved {
+            id: u32::try_from(data["id"].as_u64()?).ok()?,
+            idx: u32::try_from(data["idx"].as_u64()?).ok()?,
+            ok: data["ok"].as_bool()?,
+        },
         _ => return None,
     };
     Some((svc, msg))
@@ -250,6 +295,12 @@ pub enum FrameCmd {
     SearchNow(String),
     /// Open result `idx` of search `id` in that service.
     Pick { svc: Svc, id: u32, idx: u32 },
+    /// A heart in the dock: like the song now playing in `svc` (its own service: that site's
+    /// like button; the other one: list its matches there). `q`: the user's own search text.
+    Like { svc: Svc, q: Option<String> },
+    /// Like match `idx` of like list `id`.
+    LikePick { id: u32, idx: u32 },
+    LikeClose,
     Mini(bool),
     /// From the mini player: bring the main window back.
     Expand,
@@ -297,6 +348,9 @@ pub fn parse_frame(body: &str) -> Option<FrameCmd> {
             id: u32::try_from(v.get("id")?.as_u64()?).ok()?,
             idx: u32::try_from(v.get("idx")?.as_u64()?).ok()?,
         },
+        "like" => FrameCmd::Like { svc: svc()?, q: v.get("q").and_then(Value::as_str).and_then(search::clean_query) },
+        "likePick" => FrameCmd::LikePick { id: u32::try_from(v.get("id")?.as_u64()?).ok()?, idx: u32::try_from(v.get("idx")?.as_u64()?).ok()? },
+        "likeClose" => FrameCmd::LikeClose,
         "mini" => FrameCmd::Mini(v.get("open")?.as_bool()?),
         "expand" => FrameCmd::Expand,
         "drag" => FrameCmd::Drag,
@@ -546,5 +600,29 @@ mod tests {
         assert_eq!(parse_frame(r#"{"cmd":"seek","t":-1}"#), None);
         assert_eq!(parse_frame(r#"{"cmd":"seek","t":"soon"}"#), None);
         assert_eq!(parse_frame(r#"{"cmd":"seek"}"#), None);
+    }
+
+    #[test]
+    fn parses_likes() {
+        assert_eq!(parse_page(r#"{"svc":"ytm","type":"liked","data":{"liked":true}}"#), Some((Svc::Ytm, PageMsg::Liked(Some(true)))));
+        assert_eq!(parse_page(r#"{"svc":"ytm","type":"liked","data":{"liked":null}}"#), Some((Svc::Ytm, PageMsg::Liked(None))));
+        let body = r#"{"svc":"spotify","type":"likeResults","data":{"id":4,"done":false,"items":[
+            {"title":"A","subtitle":"Band","art":"javascript:alert(1)","liked":true,"idx":0},
+            {"title":"","idx":1},{"title":"B","idx":2},{"title":"C","idx":3},{"title":"D","idx":4},{"title":"E","idx":5},{"title":"F","idx":6}]}}"#;
+        let Some((Svc::Spotify, PageMsg::LikeMatches { id: 4, outcome: Ok(m), done: false })) = parse_page(body) else { panic!("not parsed") };
+        assert_eq!(m.len(), likes::MAX_MATCHES, "capped, untitled dropped");
+        assert!(m[0].liked && m[0].art.is_none() && m[0].title == "A");
+        assert_eq!(m[1].idx, 2);
+        assert!(matches!(
+            parse_page(r#"{"svc":"spotify","type":"likeResults","data":{"id":4,"error":""}}"#),
+            Some((Svc::Spotify, PageMsg::LikeMatches { outcome: Err(_), done: true, .. }))
+        ));
+        assert_eq!(parse_page(r#"{"svc":"ytm","type":"likeSaved","data":{"id":4,"idx":2,"ok":true}}"#), Some((Svc::Ytm, PageMsg::LikeSaved { id: 4, idx: 2, ok: true })));
+        assert_eq!(parse_page(r#"{"svc":"ytm","type":"likeSaved","data":{"id":4,"idx":2}}"#), None);
+        assert_eq!(parse_frame(r#"{"cmd":"like","svc":"spotify"}"#), Some(FrameCmd::Like { svc: Svc::Spotify, q: None }));
+        assert_eq!(parse_frame(r#"{"cmd":"like","svc":"ytm","q":"  my   song "}"#), Some(FrameCmd::Like { svc: Svc::Ytm, q: Some("my song".into()) }));
+        assert_eq!(parse_frame(r#"{"cmd":"like"}"#), None);
+        assert_eq!(parse_frame(r#"{"cmd":"likePick","id":3,"idx":1}"#), Some(FrameCmd::LikePick { id: 3, idx: 1 }));
+        assert_eq!(parse_frame(r#"{"cmd":"likeClose"}"#), Some(FrameCmd::LikeClose));
     }
 }

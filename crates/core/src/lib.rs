@@ -3,6 +3,7 @@
 pub mod browser_args;
 pub mod history;
 pub mod layout;
+pub mod likes;
 pub mod paths;
 pub mod policy;
 pub mod protocol;

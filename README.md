@@ -20,7 +20,9 @@ copied: playback, ads and account limits are exactly what the services' own webs
 
 ![The Spotify view while YouTube Music plays a skippable ad: Skip ad in the dock (shown with the built-in test pages)](docs/screenshots/main.png)
 
-<img src="docs/screenshots/mini.png" alt="The mini player" width="416">
+![Liking a YouTube Music song on Spotify: the green heart lists Spotify's top matches to pick from (shown with the built-in test pages)](docs/screenshots/likes.png)
+
+<img src="docs/screenshots/mini.png" alt="The mini player, with a heart for each service" width="416">
 
 ## Features
 
@@ -40,6 +42,13 @@ copied: playback, ads and account limits are exactly what the services' own webs
   for whichever service is playing, tinted in that service's color. Drag the progress bar (or use
   the arrow keys on it) to jump within a YouTube Music song. Spotify's web player does not take
   jumps from outside, so its bar only shows progress.
+- **Like songs from the dock, in either service.** Next to the song are two hearts: red for
+  YouTube Music, green for Spotify. The heart of the service that is playing likes the song there
+  (the site's own like button). The other heart looks the song up in the other service and lists
+  its top 5 song matches; you pick which one to like (or change the search words), so a song
+  you hear on YouTube Music can land in your Spotify Liked Songs, and the other way round. A heart
+  is filled when the song is liked there. Duetport never likes anything you did not pick and never
+  removes a like; to unlike, use the service itself. The mini player has the hearts too.
 - **Says when a service can't load.** If a service's page can't be reached (offline, blocked),
   Duetport says so with a **Try again** button instead of showing a blank page or "Loading".
 - **Skip ad, only when YouTube offers it.** When a YouTube Music ad shows its own Skip button, the
@@ -101,6 +110,10 @@ The installer is not code-signed yet, so Windows SmartScreen may warn the first 
   again in its service; Home stays on screen. Picks from a service's home open there (songs just
   start playing).
 - The dock at the bottom always shows what is playing, whichever service is on screen.
+- **Hearts** (next to the song in the dock and the mini player): press the playing service's
+  heart to like the song there. Press the other service's heart to see its top 5 matches for the
+  song, then click **Like** on the right one. Change the words and press **Search** if the right
+  song is not listed. Esc, the X or a click outside closes the list.
 - **Search** (the box at the top of Home, or Ctrl+K anywhere in the window): start typing and both
   lists follow along; no need to press Enter. Use the chips to show only songs, albums, artists,
   playlists or podcasts, the arrow keys to move through results and Enter to pick one. The
@@ -141,6 +154,9 @@ duetport [options]
   and are not saved.
 - Searches go to each service's own search, exactly as if you typed them on its site. Duetport
   does not store or log what you search for.
+- Likes are made with each site's own like button in your signed-in page, so they are saved by
+  the service like any other like. Duetport saves no list of them (it only remembers, until you
+  quit, which songs you liked from the list) and never removes one.
 - The only request Duetport itself makes is the daily update check to `api.github.com`
   (turn it off in Settings). Everything else is the services' own pages talking to their own servers.
 - Ads are never blocked or skipped by Duetport. The optional setting only mutes a service while

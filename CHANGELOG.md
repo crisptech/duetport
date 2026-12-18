@@ -4,6 +4,13 @@ All notable changes to Duetport are listed here. Versions follow [Semantic Versi
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-17
+
+Like songs in either service from the player.
+
+- Like songs from the player dock and the mini player: a red heart for YouTube Music and a green one for Spotify. The heart of the service that is playing likes the song there with the site's own like button. The other heart searches the other service for the song (without "Official Video", "ft. ..." and the like) and lists its top 5 song matches, already-liked ones marked; you pick one and it is added to your liked songs there, or edit the search words. A filled heart means the song is liked in that service. Nothing is liked without your pick, and Duetport never removes a like. Tried on the real sites: YouTube Music showed the like 0.17 s after the press, Spotify listed 5 matches in 2.0 s and showed the picked like 0.25 s after the press, and both likes were still there after a reload.
+- The player dock is evenly spaced: 12 px between the dock and the window edges, the page above it, the artwork and the play button on every side (the play button was 4 px from the dock's edge). The play button is a little smaller (42 px, was 46).
+
 ## 0.3.0 - 2026-12-17
 
 A new look, a Home page and Skip ad.

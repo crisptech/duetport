@@ -34,6 +34,14 @@
     return { kind, title, subtitle: parts.join(' · '), art: artOf(dataEl || el) || artOf(el), explicit, href, a };
   };
 
+  // A like button and its state (seen 2026-12-17): song rows and the player bar each hold a
+  // ytmusic-like-button-renderer with like-status LIKE / INDIFFERENT / DISLIKE; its first button
+  // is Like. Video rows have none (their like is in the row's menu), so they are not offered.
+  const likeIn = (root) => {
+    const r = root && root.isConnected && root.querySelector('ytmusic-like-button-renderer');
+    const b = r && r.querySelector('button');
+    return b ? { button: b, liked: r.getAttribute('like-status') === 'LIKE' } : null;
+  };
   const visible = (el) => !!el && el.isConnected && !el.disabled && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   const VIDEO_ID = /^[A-Za-z0-9_-]{6,40}$/;
 
@@ -52,6 +60,23 @@
       try { const p = document.getElementById('movie_player'); id = (p && p.getVideoData && p.getVideoData().video_id) || ''; } catch (_) { id = ''; }
       if (!id && location.pathname === '/watch') id = new URLSearchParams(location.search).get('v') || '';
       return VIDEO_ID.test(id) ? 'watch?v=' + id : null;
+    },
+    likeNow() {
+      const old = likeIn(document.querySelector('ytmusic-player-bar'));
+      if (old) return old;
+      // Since 2026-12 the player is ytmusic-miniplayer and its like is YouTube's own toggle
+      // (aria-pressed), in two copies: the one on screen, else the other.
+      const bs = [...document.querySelectorAll('ytmusic-miniplayer like-button-view-model button[aria-pressed]')];
+      const b = bs.find(visible) || bs[0];
+      return b ? { button: b, liked: b.getAttribute('aria-pressed') === 'true' } : null;
+    },
+    // The row may have been redrawn since it was listed: find it again by its link.
+    likeOf(it) {
+      if ((!it.row || !it.row.isConnected) && it.href) {
+        const a = document.querySelector('ytmusic-search-page a[href="' + CSS.escape(it.href) + '"]');
+        it.row = a && a.closest('ytmusic-responsive-list-item-renderer');
+      }
+      return likeIn(it.row);
     },
     // A watch address starts playing by itself.
     play(link) {
@@ -104,13 +129,13 @@
       if (card) {
         const title = t((card.querySelector('.card-content-container h2, .main-card-title, yt-formatted-string.title') || {}).innerText);
         const sub = t((card.querySelector('.subtitle') || {}).innerText);
-        if (title) items.push(item(card.querySelector('.main-card-container') || card, title, sub, card));
+        if (title) items.push(Object.assign(item(card.querySelector('.main-card-container') || card, title, sub, card), { row: card }));
       }
       for (const r of page.querySelectorAll('ytmusic-responsive-list-item-renderer')) {
         if (r.closest('ytmusic-card-shelf-renderer')) continue;
         const title = t((r.querySelector('.title') || {}).innerText);
         const sub = Array.from(r.querySelectorAll('.secondary-flex-columns yt-formatted-string')).map((c) => t(c.innerText)).filter(Boolean).join(' • ');
-        if (title) items.push(item(r, title, sub));
+        if (title) items.push(Object.assign(item(r, title, sub), { row: r }));
         if (items.length >= 16) break;
       }
       if (!items.length) {

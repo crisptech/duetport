@@ -273,6 +273,7 @@ fn main() {
         media_started: Default::default(),
         skip_pressed: None,
         skip_return: None,
+        likes: Default::default(),
     };
     app.layout();
     app.show(shown);

@@ -34,6 +34,8 @@ pub struct SvcState {
     /// The page did not load (no connection, the site unreachable). Cleared by the next
     /// successful load.
     pub load_failed: bool,
+    /// The playing song is in the user's liked songs there (`None`: no like button to read).
+    pub liked: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +62,8 @@ pub struct NowPlaying {
     pub in_ad: bool,
     /// The ad now playing can be skipped (the service offers it).
     pub can_skip_ad: bool,
+    /// The song is liked in its own service (`None`: unknown, or nothing to like during an ad).
+    pub liked: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,7 +116,17 @@ impl Player {
                 let keep = (s.user_muted, s.muted);
                 *s = SvcState { loaded: true, user_muted: keep.0, muted: keep.1, ..Default::default() };
             }
-            PageMsg::Meta(m) => s.meta = m,
+            PageMsg::Meta(m) => {
+                // Another song: its liked state is not known until the page says.
+                let same = match (&s.meta, &m) {
+                    (Some(a), Some(b)) => a.title == b.title && a.artist == b.artist,
+                    _ => false,
+                };
+                if !same {
+                    s.liked = None;
+                }
+                s.meta = m;
+            }
             PageMsg::Actions(a) => s.actions = a,
             PageMsg::Playback { playing, t, d } => {
                 let started = playing && !s.playing;
@@ -135,8 +149,9 @@ impl Player {
             PageMsg::AdSkippable(v) => s.ad_skippable = v,
             PageMsg::SignedIn(v) => s.signed_in = v,
             PageMsg::Theme(v) => s.theme_applied = v,
-            // Search and home picks are the app's business, not playback state.
-            PageMsg::Results { .. } | PageMsg::SearchKey | PageMsg::Picks { .. } => {}
+            PageMsg::Liked(v) => s.liked = v,
+            // Search, home picks and like lists are the app's business, not playback state.
+            PageMsg::Results { .. } | PageMsg::SearchKey | PageMsg::Picks { .. } | PageMsg::LikeMatches { .. } | PageMsg::LikeSaved { .. } => {}
         }
         fx.extend(self.mute_effects());
         if *self != before {
@@ -238,6 +253,7 @@ impl Player {
             can_seek: s.duration.is_some() && s.actions.iter().any(|a| a == "seekto"),
             in_ad: self.in_ad(svc),
             can_skip_ad: self.can_skip_ad(svc),
+            liked: if self.in_ad(svc) { None } else { s.liked },
         })
     }
 
@@ -281,6 +297,7 @@ impl Player {
                 "canSeek": n.can_seek,
                 "inAd": n.in_ad,
                 "canSkipAd": n.can_skip_ad,
+                "liked": n.liked,
             })),
             "ytm": svc_json(Svc::Ytm),
             "spotify": svc_json(Svc::Spotify),
@@ -539,5 +556,22 @@ mod tests {
         let s = p.get(Svc::Ytm);
         assert!(s.meta.is_none() && !s.playing && s.load_failed);
         assert!(p.now_playing(0).is_none(), "the dock shows no song from a page that is gone");
+    }
+
+    #[test]
+    fn the_liked_state_follows_the_song() {
+        let mut p = Player::new(Svc::Ytm, false);
+        p.page(Svc::Ytm, PageMsg::Meta(track("Song", "Band")), 0);
+        p.page(Svc::Ytm, PageMsg::Playback { playing: true, t: Some(1.0), d: Some(100.0) }, 0);
+        assert_eq!(p.now_playing(0).unwrap().liked, None, "not known yet");
+        assert_eq!(p.page(Svc::Ytm, PageMsg::Liked(Some(true)), 0), vec![Effect::Changed]);
+        assert_eq!(p.to_json(0)["nowPlaying"]["liked"], true);
+        p.page(Svc::Ytm, PageMsg::Meta(track("Song", "Band")), 0);
+        assert_eq!(p.now_playing(0).unwrap().liked, Some(true), "the same song again keeps it");
+        p.page(Svc::Ytm, PageMsg::Meta(track("Other", "Band")), 0);
+        assert_eq!(p.now_playing(0).unwrap().liked, None, "a new song forgets it");
+        p.page(Svc::Ytm, PageMsg::Liked(Some(false)), 0);
+        p.page(Svc::Ytm, PageMsg::AdHint(true), 0);
+        assert_eq!(p.now_playing(0).unwrap().liked, None, "nothing to like during an ad");
     }
 }

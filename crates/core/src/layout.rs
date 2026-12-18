@@ -6,7 +6,7 @@
 /// Logical (96-dpi) pixels.
 pub const SIDEBAR_W: f64 = 72.0;
 /// The player dock's zone, margins included (frame.css `--bar`).
-pub const BAR_H: f64 = 96.0;
+pub const BAR_H: f64 = 108.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -45,15 +45,15 @@ mod tests {
     fn content_leaves_room_for_sidebar_and_bar() {
         let l = main_layout(1280, 800, 1.0);
         assert_eq!(l.frame, Rect { x: 0, y: 0, w: 1280, h: 800 });
-        assert_eq!(l.content, Rect { x: 72, y: 0, w: 1208, h: 704 });
+        assert_eq!(l.content, Rect { x: 72, y: 0, w: 1208, h: 692 });
     }
 
     #[test]
     fn scales_with_dpi() {
         let l = main_layout(1920, 1200, 1.5);
-        assert_eq!(l.content, Rect { x: 108, y: 0, w: 1812, h: 1056 });
+        assert_eq!(l.content, Rect { x: 108, y: 0, w: 1812, h: 1038 });
         let l = main_layout(2000, 1000, 1.25);
-        assert_eq!(l.content, Rect { x: 90, y: 0, w: 1910, h: 880 });
+        assert_eq!(l.content, Rect { x: 90, y: 0, w: 1910, h: 865 });
     }
 
     #[test]

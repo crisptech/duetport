@@ -11,6 +11,7 @@ use duetport_core::{
     ServiceConfig, Svc,
     history::History,
     layout::main_layout,
+    likes::{self, Likes},
     protocol::{self, FrameCmd, PageMsg},
     search::{Hit, Kind, Search},
     settings::{Settings, WindowBounds},
@@ -85,6 +86,8 @@ pub struct App {
     pub waking: [std::cell::Cell<Option<Instant>>; 2],
     /// The page's media has really moved (a position past 0) since its document loaded.
     pub media_started: [std::cell::Cell<bool>; 2],
+    /// Hearts in the dock: the open "like it on the other service" list, and songs liked there.
+    pub likes: Likes,
 }
 
 /// How long after Skip ad the site's ad may still show before its view is brought up.
@@ -125,9 +128,11 @@ impl App {
         self.views.iter().for_each(views::notify_moved);
     }
 
-    /// A panel (settings or search) covers the content area; otherwise the chosen service shows.
+    /// A panel (settings, Home with search, or the like list) covers the content area; otherwise
+    /// the chosen service shows. A service page is its own window on top of the frame, so it
+    /// steps aside while the like list is open.
     fn panel_open(&self) -> bool {
-        self.settings_open || self.search.open
+        self.settings_open || self.search.open || self.likes.finder.is_some()
     }
 
     fn apply_visibility(&self) {
@@ -143,6 +148,7 @@ impl App {
     pub fn show(&mut self, svc: Svc) {
         self.player.shown = svc;
         self.settings_open = false;
+        self.close_likes();
         // Shown for real now: give a page that was woken at 1 px its full size at once.
         if self.waking[svc.idx()].take().is_some() {
             self.layout();
@@ -200,6 +206,8 @@ impl App {
         o.insert("update".into(), self.update.as_ref().map(|r| json!({ "version": r.version, "url": r.url })).unwrap_or(Value::Null));
         o.insert("updateDue".into(), json!(self.update_due));
         o.insert("updateApi".into(), json!(update::RELEASES_API));
+        let key = self.player.now_playing(self.now_ms()).and_then(|n| n.track).map(|t| likes::track_key(&t.title, &t.artist));
+        o.insert("likes".into(), self.likes.to_json(key.as_deref()));
         s
     }
 
@@ -374,6 +382,17 @@ impl App {
                 self.push_search();
             }
         }
+        // The like list's search: the same polling, from here.
+        if let Some(s) = self.likes.searching() {
+            self.page_cmd(s, "searchPoll", None);
+        }
+        if let Some(s) = self.likes.saving() {
+            self.page_cmd(s, "likePoll", None);
+        }
+        if self.likes.check_timeout(self.now_ms()) {
+            log("like: the page did not answer in time");
+            self.push_state();
+        }
         if self.last_slow_tick.elapsed().as_millis() < 950 {
             return;
         }
@@ -506,6 +525,47 @@ impl App {
         self.push_search();
     }
 
+    // ---- likes ----------------------------------------------------------------------------
+
+    /// A heart in the dock. Its own service: press that site's like button for the playing song
+    /// (only if it is not liked yet: pressing it again would undo it). The other service: look
+    /// the song up there and list the matches for the user to pick. Titles are not logged.
+    pub fn like(&mut self, svc: Svc, q: Option<String>) {
+        let Some(np) = self.player.now_playing(self.now_ms()) else { return };
+        let Some(t) = np.track.as_ref().filter(|t| !t.title.is_empty() && !np.in_ad) else { return };
+        if svc == np.svc {
+            if np.liked != Some(true) {
+                log(format!("like: pressing {}'s like button for the playing song", svc.key()));
+                self.page_cmd(svc, "like", None);
+            }
+            return;
+        }
+        let Some((id, query)) = self.likes.start(svc, &t.title, &t.artist, q, self.now_ms()) else { return };
+        log(format!("like {id}: looking for the playing song in {} ({} characters)", svc.key(), query.chars().count()));
+        self.page_cmd(svc, "likeSearch", Some(json!({ "id": id, "q": query })));
+        self.apply_visibility();
+        self.push_state();
+    }
+
+    /// Closes the like list; its service's page goes back to where it was before the search.
+    pub fn close_likes(&mut self) -> bool {
+        let Some(svc) = self.likes.finder.as_ref().map(|f| f.svc) else { return false };
+        self.likes.close();
+        self.page_cmd(svc, "likeEnd", None);
+        true
+    }
+
+    pub fn like_pick(&mut self, id: u32, idx: u32) {
+        match self.likes.pick(id, idx, self.now_ms()) {
+            Some((svc, m)) => {
+                log(format!("like {id}: pressing {}'s like button for match {idx}", svc.key()));
+                self.page_cmd(svc, "likePick", Some(json!({ "id": id, "idx": idx, "title": m.title })));
+            }
+            None => log(format!("like {id}: match {idx} was already liked (or is no longer listed)")),
+        }
+        self.push_state();
+    }
+
     // ---- commands to pages ------------------------------------------------------------------
 
     pub fn page_cmd(&self, svc: Svc, cmd: &str, arg: Option<Value>) {
@@ -611,6 +671,26 @@ impl App {
         let msg = match msg {
             PageMsg::Results { id, outcome, done } => return self.on_results(svc, id, outcome, done),
             PageMsg::Picks { v, items } => return self.on_picks(svc, v, items),
+            PageMsg::LikeMatches { id, outcome, done } => {
+                let summary = match &outcome {
+                    Ok(m) => format!("{} matches", m.len()),
+                    Err(e) => format!("failed: {e}"),
+                };
+                if self.likes.answer(svc, id, outcome, done) {
+                    if done {
+                        log(format!("like {id}: {} lists {summary}", svc.key()));
+                    }
+                    self.push_state();
+                }
+                return;
+            }
+            PageMsg::LikeSaved { id, idx, ok } => {
+                if self.likes.saved(svc, id, idx, ok) {
+                    log(format!("like {id}: {} match {idx} {}", svc.key(), if ok { "is liked now" } else { "did not take the like" }));
+                    self.push_state();
+                }
+                return;
+            }
             PageMsg::SearchKey => {
                 self.show_main();
                 return self.set_home_open(true);
@@ -626,6 +706,7 @@ impl App {
         match msg {
             PageMsg::AdHint(on) => log(format!("{} ad hint {}", svc.key(), if on { "on" } else { "off" })),
             PageMsg::AdSkippable(true) => log(format!("{} ad offers its Skip button", svc.key())),
+            PageMsg::Liked(v) if v != self.player.get(svc).liked => log(format!("{} playing song liked: {}", svc.key(), v.map_or("unknown", |l| if l { "yes" } else { "no" }))),
             _ => {}
         }
         if msg == PageMsg::Ready {
@@ -709,6 +790,9 @@ impl App {
             FrameCmd::Setting { name, value } => self.set_setting(&name, value),
             FrameCmd::SettingsPanel(open) => {
                 self.settings_open = open;
+                if open {
+                    self.close_likes();
+                }
                 if open && self.search.open {
                     self.search.open = false;
                     self.push_search();
@@ -749,6 +833,21 @@ impl App {
             FrameCmd::Search(q) => self.start_search(q, false),
             FrameCmd::SearchNow(q) => self.start_search(q, true),
             FrameCmd::Pick { svc, id, idx } => self.pick(svc, id, idx),
+            FrameCmd::Like { svc, q } => {
+                // The list for the other service opens in the main window.
+                let other = self.player.now_playing(self.now_ms()).is_some_and(|n| n.svc != svc);
+                if from_mini && other {
+                    self.show_main();
+                }
+                self.like(svc, q);
+            }
+            FrameCmd::LikePick { id, idx } => self.like_pick(id, idx),
+            FrameCmd::LikeClose => {
+                if self.close_likes() {
+                    self.apply_visibility();
+                    self.push_state();
+                }
+            }
             FrameCmd::Mini(open) => {
                 if open {
                     self.open_mini(target);

@@ -53,6 +53,54 @@
   npw.appendChild(npLink);
   $('now').append(player, npw);
 
+  // Likes, shaped like each site's (seen 2026-12-17). YouTube Music: a
+  // ytmusic-like-button-renderer with like-status, Like first (pressing it again undoes the
+  // like). Spotify: the only button with aria-checked; pressing it while checked opens an
+  // "Add to playlist" dialog (counted in `dialogs`) instead of unliking. Liked songs by title.
+  const liked = new Set();
+  let dialogs = 0;
+  const ytmLike = (title) => {
+    const r = el('ytmusic-like-button-renderer', { 'like-status': liked.has(title) ? 'LIKE' : 'INDIFFERENT' }, null, [
+      el('button', { 'aria-label': 'Like', 'aria-pressed': String(liked.has(title)) }, 'Like'), el('button', { 'aria-label': 'Dislike' }, 'Dislike'),
+    ]);
+    r.firstChild.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (liked.has(title)) liked.delete(title); else liked.add(title);
+      const on = liked.has(title);
+      setTimeout(() => { r.setAttribute('like-status', on ? 'LIKE' : 'INDIFFERENT'); r.firstChild.setAttribute('aria-pressed', String(on)); }, 150);
+    });
+    return r;
+  };
+  const spotifyLike = (title) => {
+    const b = el('button', { 'aria-checked': String(liked.has(title)), 'aria-label': liked.has(title) ? 'Add to playlist' : 'Add to Liked Songs' }, '+');
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (liked.has(title)) { dialogs++; return; }
+      liked.add(title);
+      setTimeout(() => { b.setAttribute('aria-checked', 'true'); b.setAttribute('aria-label', 'Add to playlist'); }, 150);
+    });
+    return b;
+  };
+  // YouTube Music's player since 2026-12: ytmusic-miniplayer, whose like is YouTube's own
+  // toggle (like-button-view-model, aria-pressed) instead of a like-status renderer.
+  const ytmToggle = (title) => {
+    const b = el('button', { 'aria-pressed': String(liked.has(title)), 'aria-label': 'like this video' }, 'Like');
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (liked.has(title)) liked.delete(title); else liked.add(title);
+      const on = liked.has(title);
+      setTimeout(() => b.setAttribute('aria-pressed', String(on)), 150);
+    });
+    return el('like-button-view-model', {}, null, [b]);
+  };
+  const likeFor = (title) => (svc === 'spotify' ? spotifyLike(title) : ytmLike(title));
+  const playerBar = document.createElement('ytmusic-miniplayer');
+  if (svc === 'ytm') $('now').appendChild(playerBar);
+  const showLike = (title) => {
+    if (svc === 'ytm') playerBar.replaceChildren(ytmToggle(title));
+    else { const old = npw.querySelector('button[aria-checked]'); if (old) old.remove(); npw.appendChild(spotifyLike(title)); }
+  };
+
   const setMeta = (m) => {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: m.title, artist: m.artist, album: m.album || '',
@@ -63,6 +111,8 @@
     playingId = m.id || 'fixtureads';
     npLink.setAttribute('href', '/album/fixturealbum?highlight=spotify:track:' + playingId);
     npLink.textContent = m.title;
+    // No like button during an ad, as on the sites.
+    if (m.artist === 'Example Advertiser' || m.title === 'Advertisement') { playerBar.replaceChildren(); const b = npw.querySelector('button[aria-checked]'); if (b) b.remove(); } else showLike(m.title);
   };
   const load = (k, autoplay) => {
     i = (k + tracks.length) % tracks.length;
@@ -173,7 +223,7 @@
         el('a', { href: 'watch?v=fxtop', 'data-title': q + ' top song' }, null, [art(1)]),
         el('yt-formatted-string', { class: 'title' }, q + ' top song'),
         el('div', { class: 'subtitle' }, 'Song • Test tones • 0:30'),
-      ])]);
+      ]), ytmLike(q + ' top song')]);
       sp.appendChild(card);
       const rows = [['song one', 'Song • Test tones | 10 plays', 'watch?v=fx1', 2], ['video', 'Video • Test tones • 5 views', 'watch?v=fx2', 3],
         ['album', 'Album • Test tones • 2026', 'browse/MPREfx', 1], ['artist', 'Artist • 3 listeners', 'channel/UCfx', 2]];
@@ -184,7 +234,7 @@
           // "song one" carries YouTube Music's explicit badge.
           el('div', { class: 'badges' }, null, name === 'song one' ? [el('ytmusic-inline-badge-renderer', { class: 'explicit-badge' }, null, [el('yt-icon', { 'aria-label': 'Explicit' })])] : []),
           el('div', { class: 'secondary-flex-columns' }, null, sub.split(' | ').map((s) => el('yt-formatted-string', {}, s))),
-        ]));
+        ].concat(name === 'song one' ? [ytmLike(q + ' ' + name)] : [])));
       }
     }
     results.appendChild(sp);
@@ -201,7 +251,9 @@
       // "song one" carries Spotify's bare "E" tag in its subtitle.
       el('span', { 'data-testid': 'subtitle' }, null, (name === 'song one' ? [el('span', {}, 'E')] : []).concat([el('span', {}, kind), el('a', { href: '/artist/fx' }, 'Test tones')])),
       el('button', { 'aria-label': 'Play ' + q + ' ' + name, 'data-title': q + ' ' + name }, '>'),
-    ]));
+    ].concat(kind === 'Song' ? [spotifyLike(q + ' ' + name)] : [])));
+    // "song one" is in Liked Songs already.
+    liked.add(q + ' song one');
     rows.slice(0, 2).forEach(add);
     results.appendChild(grid);
     setTimeout(() => { if (grid.isConnected) rows.slice(2).forEach(add); }, 600);
@@ -279,12 +331,16 @@
   } else {
     window.addEventListener('popstate', () => {
       const tr = /^\/track\/(\w+)$/.exec(location.pathname);
-      if (tr) { setTimeout(() => renderTrackPage(tr[1]), 300); return; }
+      if (tr) { const at = location.pathname; setTimeout(() => { if (location.pathname === at) renderTrackPage(tr[1]); }, 300); return; }
       const m = /^\/search\/(.+)$/.exec(location.pathname);
-      if (!m) return;
+      // Back on the home address: home again, as the site does.
+      if (!m) { if (location.pathname === '/') renderHome(); return; }
       searches++;
       const q = decodeURIComponent(m[1]);
-      setTimeout(() => { setPage('search'); renderSpotify(q); }, 300);
+      // Draws what the address says once it is drawn, as the site's router does (not a page
+      // the user has since moved away from).
+      const at = location.pathname;
+      setTimeout(() => { if (location.pathname === at) { setPage('search'); renderSpotify(q); } }, 300);
     });
   }
   // The sites' own links and play buttons: songs play, anything else "opens its page" in place.
@@ -306,7 +362,7 @@
     results.replaceChildren(el('h2', {}, 'A ' + kind + ' page'));
   });
 
-  window.__fixture = Object.freeze({ ad, state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches, skipped }) });
+  window.__fixture = Object.freeze({ ad, state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches, skipped, liked: Array.from(liked), dialogs }) });
   // A watch address plays that track at once, like the real site; the home address shows home.
   const watching = location.pathname === '/watch' && tracks.findIndex((x) => x.id === new URLSearchParams(location.search).get('v'));
   if (watching !== false && watching >= 0) { load(watching, true); setPage('watch'); } else load(0, false);

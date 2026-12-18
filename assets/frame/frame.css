@@ -22,7 +22,7 @@
   --good: #6ee7a8;
   --warn: #ffcf7a;
   --side: 72px;
-  --bar: 96px;
+  --bar: 108px;
   --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   color-scheme: dark;
 }
@@ -305,7 +305,7 @@ kbd {
 .hit.top .go { opacity: 1; transform: none; width: 44px; height: 44px; }
 .hit:hover .go, .hit:focus-visible .go { opacity: 1; transform: none; }
 /* The services' own explicit tag: a small filled "E" before the subtitle. */
-.hit .e, .chip .e {
+.hit .e, .chip .e, .lp-row .e {
   display: inline-block; min-width: 15px; height: 15px; margin-right: 6px; padding: 0 3px;
   border-radius: 3px; background: var(--muted); color: var(--bg);
   font-size: 9.5px; font-weight: 700; line-height: 15px; text-align: center; vertical-align: 1px;
@@ -351,11 +351,11 @@ input[type="checkbox"]:checked { background: var(--text); }
 input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
 
 /* ---- the player dock ---- */
-#bar { grid-row: 2; grid-column: 1 / span 2; padding: 4px 12px 12px; background: var(--bg); }
+#bar { grid-row: 2; grid-column: 1 / span 2; padding: 12px; background: var(--bg); }
 .dock {
   position: relative; height: 100%; overflow: hidden;
   display: grid; grid-template-columns: minmax(240px, 1fr) minmax(300px, 1.25fr) minmax(200px, 1fr);
-  align-items: center; gap: 18px; padding: 0 18px 0 12px;
+  align-items: center; gap: 18px; padding: 0 12px;
   border-radius: 20px; background: var(--card);
   border: 1px solid color-mix(in srgb, var(--tone) 22%, var(--line));
   transition: border-color 0.3s;
@@ -376,6 +376,14 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
 .txt { min-width: 0; }
 #title { font-family: var(--display); font-size: 15.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #sub { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+/* Hearts: like the playing song in its own service, or find it in the other one. */
+.hearts { display: flex; gap: 2px; flex: none; margin-left: -4px; }
+.heart { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--tone); }
+.heart path { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+.heart:hover { background: var(--raised); }
+.heart.liked path { fill: currentColor; }
+.heart.busy svg { animation: beat 0.9s ease-in-out infinite; }
+@keyframes beat { 50% { transform: scale(0.8); } }
 .badge { flex: none; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 7px; background: #3a2f1a; color: var(--warn); }
 .skip {
   flex: none; display: inline-flex; align-items: center; gap: 6px;
@@ -383,19 +391,19 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
   background: var(--warn); color: #1c1608;
 }
 .skip:hover { filter: brightness(1.08); }
-.transport { display: flex; flex-direction: column; align-items: center; gap: 7px; }
+.transport { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .transport .buttons { display: flex; align-items: center; gap: 14px; }
 .round { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
 .round:hover { color: var(--text); background: var(--raised); }
-.round.big { width: 46px; height: 46px; background: var(--text); color: #111; }
+.round.big { width: 42px; height: 42px; background: var(--text); color: #111; }
 .round.big:hover { background: #fff; color: #000; }
 .round:disabled { opacity: 0.35; cursor: default; background: none; }
 .round.big:disabled { background: var(--raised); color: var(--muted); }
-.progress { display: flex; align-items: center; gap: 10px; width: 100%; max-width: 560px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.progress { display: flex; align-items: center; gap: 10px; height: 12px; line-height: 12px; width: 100%; max-width: 560px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 /* The position: a range input, so it seeks by click, drag or arrow keys where the page allows. */
 #seek {
   --v: 0%; --fill: var(--tone);
-  flex: 1; height: 16px; margin: 0; background: transparent;
+  flex: 1; height: 12px; margin: 0; background: transparent;
   -webkit-appearance: none; appearance: none; cursor: pointer;
 }
 #bar:not([data-svc]) #seek { --fill: var(--text); }
@@ -411,6 +419,50 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
 #seek:not(:disabled):hover::-webkit-slider-thumb, #seek:focus-visible::-webkit-slider-thumb { opacity: 1; }
 /* Length unknown (a live stream, or not known yet): the time so far only. */
 .progress.nolen #seek { visibility: hidden; }
+/* The like list: the other service's matches for the playing song, over a dimmed page. */
+#scrim { position: fixed; inset: 0 0 var(--bar) 0; background: rgba(5, 5, 8, 0.55); z-index: 20; }
+.like-pick {
+  position: fixed; z-index: 21; bottom: calc(var(--bar) - 4px); left: 12px; width: 440px;
+  max-height: calc(100vh - var(--bar) - 20px); display: flex; flex-direction: column; gap: 12px;
+  padding: 16px; border-radius: 18px; background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--tone) 30%, var(--line));
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+}
+.lp-head { display: flex; align-items: center; gap: 12px; }
+.lp-head .disc { width: 28px; height: 28px; flex: none; }
+.lp-txt { flex: 1; min-width: 0; }
+.lp-txt h3 { margin: 0; font-family: var(--display); font-size: 16px; font-weight: 650; }
+.lp-txt p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lp-form { display: flex; gap: 8px; }
+.lp-form input {
+  flex: 1; min-width: 0; height: 36px; padding: 0 12px; border-radius: 10px; font: inherit; font-size: 13.5px;
+  color: var(--text); background: var(--bg); border: 1px solid var(--line-hi); outline: none;
+}
+.lp-form input:focus-visible { border-color: var(--tone); }
+.lp-go { height: 36px; padding: 0 14px; border-radius: 10px; font-weight: 650; font-size: 13px; background: var(--raised); color: var(--text); }
+.lp-go:hover { background: var(--line-hi); }
+.lp-status { margin: 0; color: var(--muted); font-size: 13px; }
+.lp-status:empty { display: none; }
+.lp-status.good { color: var(--text); }
+.lp-status.bad { color: var(--warn); }
+.lp-list { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; min-height: 0; }
+.lp-row {
+  display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px; border-radius: 12px; text-align: left;
+}
+.lp-row:hover:not(:disabled), .lp-row:focus-visible { background: var(--card-hi); outline: none; }
+.lp-row:focus-visible { box-shadow: inset 0 0 0 2px var(--tone); }
+.lp-row:disabled { cursor: default; }
+.lp-row .pic { width: 44px; height: 44px; border-radius: 8px; }
+.lp-row .disc { width: 26px; height: 26px; }
+.lp-row .t { flex: 1; min-width: 0; }
+.lp-row .t b { display: block; font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lp-row .t > span { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lp-state { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 650; color: var(--tone); }
+.lp-state svg path { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+.lp-row.liked .lp-state svg path { fill: currentColor; }
+.lp-row.liked .lp-state { background: color-mix(in srgb, var(--tone) 16%, transparent); }
+.lp-row.saving .lp-state svg { animation: beat 0.9s ease-in-out infinite; }
+.lp-row:disabled:not(.liked):not(.saving) { opacity: 0.45; }
 /* Per-service sound: click the speaker to mute; hover (or focus) slides out its volume. */
 .mutes { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
 .vol { display: flex; align-items: center; border-radius: 12px; border: 1px solid transparent; transition: background 0.15s; }

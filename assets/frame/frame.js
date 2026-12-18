@@ -131,6 +131,8 @@
       $('ico-play').toggleAttribute('hidden', false); $('ico-pause').toggleAttribute('hidden', true);
       $('play').disabled = false; $('next').disabled = true; $('prev').disabled = true;
     }
+    renderHearts(np);
+    renderLikePick();
     posAt = performance.now();
     tick();
 
@@ -138,7 +140,8 @@
     $('settings').hidden = !S.settingsOpen;
     $('settings-btn').classList.toggle('active', !!S.settingsOpen);
     setHomeOpen(!!S.homeOpen && !S.settingsOpen);
-    $('placeholder').hidden = !!panel;
+    // Behind the like list there is nothing to load: the page only stepped aside.
+    $('placeholder').hidden = !!panel || !!(S.likes && S.likes.finder);
     // The shown service's page could not load: the app hides it and this says so.
     const failed = !!(S[S.shown] && S[S.shown].failed);
     $('placeholder').classList.toggle('failed', failed);
@@ -151,6 +154,128 @@
     if (S.update) up.title = 'Duetport ' + S.update.version + ' is out. Opens the release page.';
 
     if (S.updateDue && !fetching) checkUpdate();
+  }
+
+  // ---- likes -------------------------------------------------------------------------------
+  // One heart per service. The playing service's heart presses that site's own like button;
+  // the other one lists that service's matches for the song, and the user picks which to like.
+  const HEART = 'M12 20.2l-1.1-1C6.3 15 3.3 12.3 3.3 8.9A4.5 4.5 0 0 1 7.8 4.4c1.6 0 3.1.7 4.2 2 1.1-1.3 2.6-2 4.2-2a4.5 4.5 0 0 1 4.5 4.5c0 3.4-3 6.1-7.6 10.3z';
+  const heartIcon = (size) => {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', size); svg.setAttribute('height', size); svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(ns, 'path'); path.setAttribute('d', HEART); svg.appendChild(path);
+    return svg;
+  };
+  function renderHearts(np) {
+    const can = !!(np && np.title && !np.inAd);
+    $('hearts').hidden = !can;
+    if (!can) return;
+    const L = S.likes || {};
+    const f = L.finder;
+    document.querySelectorAll('.heart').forEach((b) => {
+      const k = b.dataset.svc;
+      const own = k === np.svc;
+      const liked = own ? np.liked === true : !!(L.saved && L.saved[k]);
+      b.classList.toggle('liked', liked);
+      b.classList.toggle('busy', !own && !!f && f.svc === k && ['searching', 'saving'].includes(f.status));
+      b.setAttribute('aria-pressed', liked ? 'true' : 'false');
+      b.title = own ? (liked ? 'In your liked songs on ' : 'Like on ') + label[k]
+        : liked ? 'Liked on ' + label[k] + ' from here' : 'Find this song on ' + label[k] + ' and like it';
+      b.setAttribute('aria-label', b.title);
+    });
+  }
+  let lpId = 0;
+  let lpCloseTimer = 0;
+  const closeLikePick = () => post({ cmd: 'likeClose' });
+  function placeLikePick() {
+    const box = $('like-pick');
+    const f = S && S.likes && S.likes.finder;
+    const h = f && document.querySelector('.heart[data-svc="' + f.svc + '"]');
+    const w = Math.min(440, innerWidth - 24);
+    const left = h ? h.getBoundingClientRect().left + 16 - w / 2 : 12;
+    box.style.width = w + 'px';
+    box.style.left = Math.max(12, Math.min(innerWidth - w - 12, left)) + 'px';
+  }
+  function renderLikePick() {
+    const box = $('like-pick');
+    const f = S.likes && S.likes.finder;
+    if (!f) {
+      if (!box.hidden) {
+        const had = box.contains(document.activeElement);
+        box.hidden = true; $('scrim').hidden = true;
+        if (had) { const h = document.querySelector('.heart[data-svc="' + box.dataset.svc + '"]'); if (h && !$('hearts').hidden) h.focus(); }
+      }
+      clearTimeout(lpCloseTimer); lpCloseTimer = 0; lpId = 0;
+      return;
+    }
+    const name = label[f.svc];
+    box.dataset.svc = f.svc;
+    $('lp-title').textContent = 'Like on ' + name;
+    $('lp-for').textContent = 'Matches for ' + [f.title, f.artist].filter(Boolean).join(' · ');
+    $('lp-q').setAttribute('aria-label', 'Search ' + name + ' for');
+    const fresh = box.hidden || lpId !== f.id;
+    box.hidden = false; $('scrim').hidden = false;
+    if (fresh) { lpId = f.id; $('lp-q').value = f.query; placeLikePick(); clearTimeout(lpCloseTimer); lpCloseTimer = 0; }
+    if (fresh && !box.contains(document.activeElement)) $('lp-q').focus();
+
+    const st = $('lp-status');
+    const n = f.matches.length;
+    const msg = {
+      searching: 'Searching ' + name,
+      failed: "Couldn't search " + name + (f.error ? ': ' + f.error : ''),
+      saved: 'Added to your liked songs on ' + name + '.',
+      saveFailed: name + " didn't take the like. Try again, or like it in " + name + '.',
+    }[f.status] || (n ? '' : 'No songs found on ' + name + '. Try other words above.');
+    st.textContent = msg;
+    st.classList.toggle('good', f.status === 'saved');
+    st.classList.toggle('bad', f.status === 'failed' || f.status === 'saveFailed');
+
+    const list = $('lp-list');
+    const focusIdx = list.contains(document.activeElement) ? document.activeElement.dataset.idx : null;
+    const busy = f.status === 'saving' || f.status === 'saved';
+    list.replaceChildren(...f.matches.map((m) => {
+      const r = make('button', 'lp-row');
+      r.type = 'button';
+      r.dataset.idx = m.idx;
+      r.setAttribute('role', 'listitem');
+      const here = f.idx === m.idx;
+      const saving = f.status === 'saving' && here;
+      r.classList.toggle('liked', !!m.liked);
+      r.classList.toggle('saving', saving);
+      r.disabled = busy || !!m.liked && f.status === 'saved';
+      const t = make('span', 't');
+      t.appendChild(make('b', null, m.title));
+      const sub = make('span');
+      if (m.explicit) { const e = make('span', 'e', 'E'); e.title = 'Explicit'; sub.appendChild(e); }
+      sub.appendChild(document.createTextNode(m.subtitle || ''));
+      t.appendChild(sub);
+      const state = make('span', 'lp-state');
+      state.append(heartIcon(16), document.createTextNode(m.liked ? 'Liked' : saving ? 'Liking' : 'Like'));
+      r.append(pic(f.svc, m.art), t, state);
+      r.title = m.liked ? 'Already in your liked songs on ' + name : 'Like this one on ' + name;
+      r.setAttribute('aria-label', m.title + (m.subtitle ? ', ' + m.subtitle : '') + '. ' + (m.liked ? 'Liked' : 'Like'));
+      r.addEventListener('click', () => post({ cmd: 'likePick', id: f.id, idx: m.idx }));
+      return r;
+    }));
+    if (focusIdx != null) { const again = list.querySelector('[data-idx="' + focusIdx + '"]'); if (again && !again.disabled) again.focus(); else $('lp-close').focus(); }
+    // Done: the list closes by itself a moment later.
+    // Only this list: a newer one opened meanwhile stays.
+    if (f.status === 'saved' && !lpCloseTimer) {
+      const id = f.id;
+      lpCloseTimer = setTimeout(() => { lpCloseTimer = 0; const now = S && S.likes && S.likes.finder; if (now && now.id === id) closeLikePick(); }, 1800);
+    }
+  }
+  function likePickKeys(e) {
+    if (e.key === 'Escape') { e.preventDefault(); closeLikePick(); return true; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return false;
+    const rows = Array.from($('lp-list').querySelectorAll('.lp-row:not(:disabled)'));
+    if (!rows.length) return true;
+    e.preventDefault();
+    const i = rows.indexOf(document.activeElement);
+    const next = e.key === 'ArrowDown' ? (i < 0 ? 0 : Math.min(rows.length - 1, i + 1)) : (i <= 0 ? -1 : i - 1);
+    if (next < 0) $('lp-q').focus(); else rows[next].focus();
+    return true;
   }
 
   // The two decks: each service's current (or last) track and its own play button.
@@ -619,7 +744,17 @@
   document.addEventListener('pointerdown', (e) => { if (!copyMenu.contains(e.target)) hideCopy(); }, true);
   copyMenu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); hideCopy(); } });
   window.addEventListener('blur', hideCopy);
+  document.querySelectorAll('.heart').forEach((b) => b.addEventListener('click', () => post({ cmd: 'like', svc: b.dataset.svc })));
+  $('lp-close').addEventListener('click', closeLikePick);
+  $('scrim').addEventListener('pointerdown', closeLikePick);
+  $('lp-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = S && S.likes && S.likes.finder;
+    if (f && $('lp-q').value.trim()) post({ cmd: 'like', svc: f.svc, q: $('lp-q').value });
+  });
+  window.addEventListener('resize', () => { if (!$('like-pick').hidden) placeLikePick(); });
   document.addEventListener('keydown', (e) => {
+    if (!$('like-pick').hidden && likePickKeys(e)) return;
     if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
       e.preventDefault();
       if (S && S.homeOpen) { $('q').focus(); $('q').select(); } else post({ cmd: 'homePanel', open: true });

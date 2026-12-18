@@ -13,6 +13,7 @@ use crate::{
 use duetport_core::{
     Svc,
     layout::main_layout,
+    likes::{self, Status as LikeStatus},
     protocol::FrameCmd,
     search::{Hit, Kind, Status},
     settings::Settings,
@@ -181,6 +182,31 @@ const RADIO_PROBE: &str = "(function(){var q=document.getElementById('q');q.valu
 const FAILED_PROBE: &str = "[document.getElementById('placeholder-text').textContent,document.getElementById('retry').hidden]";
 /// The Spotify stand-in's page.
 const SPOTIFY_PAGE_PROBE: &str = "window.__fixture.state().page";
+/// [hearts showing, YouTube Music's heart filled, Spotify's heart filled].
+const HEARTS_PROBE: &str = "(function(){var h=document.getElementById('hearts');return [!h.hidden].concat(['ytm','spotify'].map(function(k){return document.querySelector('.heart[data-svc='+k+']').classList.contains('liked')}))})()";
+/// [like list showing, its rows, the dimmed backdrop showing].
+const LIKE_LIST_PROBE: &str = "[!document.getElementById('like-pick').hidden, document.querySelectorAll('#lp-list .lp-row').length, !document.getElementById('scrim').hidden]";
+/// A stand-in's liked songs and how often its "Add to playlist" dialog was opened.
+const FIXTURE_LIKES_PROBE: &str = "[window.__fixture.state().liked, window.__fixture.state().dialogs]";
+
+/// The stand-in liked `want` and never opened its dialog.
+fn fixture_liked(c: &Ctx, key: &str, want: &str) -> bool {
+    let v: serde_json::Value = serde_json::from_str(c.scripts.get(key).map(String::as_str).unwrap_or("null")).unwrap_or_default();
+    v[0].as_array().is_some_and(|l| l.iter().any(|t| t == want)) && v[1] == 0
+}
+
+fn like_status(a: &App) -> Option<LikeStatus> {
+    a.likes.finder.as_ref().map(|f| f.status.clone())
+}
+
+/// The list says saved, or it already closed itself after saving (it does 1.8 s later).
+fn like_saved(a: &App) -> bool {
+    matches!(like_status(a), Some(LikeStatus::Saved(_))) || (a.likes.finder.is_none() && a.likes.saved_for(Svc::Spotify, &playing_key(a)))
+}
+
+fn playing_key(a: &App) -> String {
+    a.player.now_playing(0).and_then(|n| n.track).map(|t| likes::track_key(&t.title, &t.artist)).unwrap_or_default()
+}
 
 /// Re-runs a probe about once a second until it gives `want`.
 fn probe_until(view: &wry::WebView, a: &App, c: &Ctx, ms: u64, key: &str, js: &str, want: &str) -> Result<(), String> {
@@ -574,10 +600,10 @@ fn steps() -> Vec<Step> {
             },
         },
         Step {
-            name: "the player dock's zone is 96 px tall",
+            name: "the player dock's zone is 108 px tall, 12 px around the dock",
             timeout_ms: 3_000,
             action: |a, _, _| eval_into(&a.frame, a, "dock", DOCK_PROBE),
-            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "dock", DOCK_PROBE, "96"),
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "dock", DOCK_PROBE, "108"),
         },
         Step {
             name: "the smallest window (720 x 460) keeps the whole dock inside it; the rail shows icons only",
@@ -596,6 +622,149 @@ fn steps() -> Vec<Step> {
                 eval_into(&a.frame, a, "short", SHORT_PROBE);
             },
             check: |a, c, ms| probe_until(&a.frame, a, c, ms, "short", SHORT_PROBE, "[true,false]"),
+        },
+        Step {
+            name: "hearts show for the playing song; it is not liked in YouTube Music yet",
+            timeout_ms: 5_000,
+            action: |a, _, _| eval_into(&a.frame, a, "hearts", HEARTS_PROBE),
+            check: |a, c, ms| {
+                let liked = a.player.now_playing(0).and_then(|n| n.liked);
+                ok_if(liked == Some(false), || format!("liked {liked:?}"))?;
+                probe_until(&a.frame, a, c, ms, "hearts", HEARTS_PROBE, "[true,false,false]")
+            },
+        },
+        Step {
+            name: "the YouTube Music heart presses that site's own like button for the playing song",
+            timeout_ms: 5_000,
+            action: |a, t, c| {
+                a.handle(FrameCmd::Like { svc: Svc::Ytm, q: None }, false, t);
+                c.scripts.remove("hearts");
+            },
+            check: |a, c, ms| {
+                let liked = a.player.now_playing(0).and_then(|n| n.liked);
+                ok_if(liked == Some(true), || format!("liked {liked:?}"))?;
+                probe_until(&a.frame, a, c, ms, "hearts", HEARTS_PROBE, "[true,true,false]")
+            },
+        },
+        Step {
+            name: "pressing it again does not undo the like",
+            timeout_ms: 4_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::Like { svc: Svc::Ytm, q: None }, false, t);
+                eval_into(a.view(Svc::Ytm), a, "ytmLikes", FIXTURE_LIKES_PROBE);
+            },
+            check: |a, c, ms| {
+                if ms < 1_500 {
+                    return Err("waiting".into());
+                }
+                let want = title(a, Svc::Ytm);
+                if ms % 1000 < 200 {
+                    eval_into(a.view(Svc::Ytm), a, "ytmLikes", FIXTURE_LIKES_PROBE);
+                }
+                let liked = a.player.now_playing(0).and_then(|n| n.liked);
+                ok_if(liked == Some(true) && fixture_liked(c, "ytmLikes", &want), || format!("liked {liked:?}, page {:?}", c.scripts.get("ytmLikes")))
+            },
+        },
+        Step {
+            name: "the Spotify heart lists Spotify's top song matches; the service page steps aside",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.stash.insert("visibleBefore", format!("{:?}", visible(a)));
+                eval_into(a.view(Svc::Spotify), a, "spHrefBefore", "location.href");
+                a.handle(FrameCmd::Like { svc: Svc::Spotify, q: None }, false, t);
+                eval_into(&a.frame, a, "likeList", LIKE_LIST_PROBE);
+            },
+            check: |a, c, ms| {
+                let f = a.likes.finder.as_ref().ok_or("no list")?;
+                let want_q = likes::like_query(&title(a, Svc::Ytm), &a.player.get(Svc::Ytm).meta.as_ref().map(|t| t.artist.clone()).unwrap_or_default());
+                ok_if(Some(&f.query) == want_q.as_ref(), || format!("query {:?} want {want_q:?}", f.query))?;
+                ok_if(f.status == LikeStatus::Ready && f.matches.len() == 3 && f.matches.iter().filter(|m| m.liked).count() == 1, || format!("{:?} {} matches", f.status, f.matches.len()))?;
+                ok_if(visible(a) == [Some(false), Some(false)], || format!("views {:?}", visible(a)))?;
+                probe_until(&a.frame, a, c, ms, "likeList", LIKE_LIST_PROBE, "[true,3,true]")
+            },
+        },
+        Step {
+            name: "picking a match likes it in Spotify (its own button), and the Spotify heart fills",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                if let Some(f) = a.likes.finder.clone()
+                    && let Some(m) = f.matches.iter().find(|m| !m.liked)
+                {
+                    c.stash.insert("want", m.title.clone());
+                    a.handle(FrameCmd::LikePick { id: f.id, idx: m.idx }, false, t);
+                }
+                c.scripts.remove("hearts");
+                eval_into(a.view(Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
+            },
+            check: |a, c, ms| {
+                let want = c.stash.get("want").cloned().unwrap_or_default();
+                if ms % 1000 < 200 {
+                    eval_into(a.view(Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
+                }
+                ok_if(like_saved(a), || format!("{:?}", like_status(a)))?;
+                ok_if(fixture_liked(c, "spLikes", &want), || format!("page {:?} want {want:?}", c.scripts.get("spLikes")))?;
+                ok_if(a.likes.saved_for(Svc::Spotify, &playing_key(a)), || "not remembered".into())?;
+                probe_until(&a.frame, a, c, ms, "hearts", HEARTS_PROBE, "[true,true,true]")
+            },
+        },
+        Step {
+            name: "the like list closes by itself; the views are back as they were, Spotify's page where it was",
+            timeout_ms: 5_000,
+            action: nothing,
+            check: |a, c, ms| {
+                let before = c.stash.get("visibleBefore").cloned().unwrap_or_default();
+                ok_if(a.likes.finder.is_none() && format!("{:?}", visible(a)) == before, || format!("list open {}, views {:?} want {before}", a.likes.finder.is_some(), visible(a)))?;
+                let href = c.scripts.get("spHrefBefore").cloned().unwrap_or_default();
+                ok_if(href.len() > 2, || "no address read before".into())?;
+                probe_until(a.view(Svc::Spotify), a, c, ms, "spHref", "location.href", &href)
+            },
+        },
+        Step {
+            name: "the list again: a match already in Liked Songs is not pressed (Spotify would open a dialog)",
+            timeout_ms: 8_000,
+            action: |a, t, _| a.handle(FrameCmd::Like { svc: Svc::Spotify, q: Some("already liked".into()) }, false, t),
+            check: |a, _, _| {
+                let f = a.likes.finder.as_ref().ok_or("no list")?;
+                ok_if(f.query == "already liked" && f.status == LikeStatus::Ready && f.matches.iter().any(|m| m.liked), || format!("{:?} {:?}", f.query, f.status))
+            },
+        },
+        Step {
+            name: "picking it counts as liked at once, with no press on the page",
+            timeout_ms: 4_000,
+            action: |a, t, c| {
+                if let Some(f) = a.likes.finder.clone()
+                    && let Some(m) = f.matches.iter().find(|m| m.liked)
+                {
+                    c.stash.insert("want", m.title.clone());
+                    a.handle(FrameCmd::LikePick { id: f.id, idx: m.idx }, false, t);
+                }
+                eval_into(a.view(Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
+            },
+            check: |a, c, ms| {
+                let want = c.stash.get("want").cloned().unwrap_or_default();
+                if ms % 1000 < 200 {
+                    eval_into(a.view(Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
+                }
+                ok_if(like_saved(a) && fixture_liked(c, "spLikes", &want), || format!("{:?} page {:?}", like_status(a), c.scripts.get("spLikes")))
+            },
+        },
+        Step {
+            name: "a new list with the user's own words searches those",
+            timeout_ms: 8_000,
+            action: |a, t, _| a.handle(FrameCmd::Like { svc: Svc::Spotify, q: Some("my own words".into()) }, false, t),
+            check: |a, _, _| {
+                let f = a.likes.finder.as_ref().ok_or("no list")?;
+                ok_if(f.query == "my own words" && f.status == LikeStatus::Ready && f.matches.len() == 3, || format!("{:?} {:?}", f.query, f.status))
+            },
+        },
+        Step {
+            name: "closing the list (Esc, X or a click outside) brings the views back",
+            timeout_ms: 3_000,
+            action: |a, t, _| a.handle(FrameCmd::LikeClose, false, t),
+            check: |a, c, _| {
+                let before = c.stash.get("visibleBefore").cloned().unwrap_or_default();
+                ok_if(a.likes.finder.is_none() && format!("{:?}", visible(a)) == before, || format!("views {:?} want {before}", visible(a)))
+            },
         },
         Step {
             name: "mini player opens on top",
