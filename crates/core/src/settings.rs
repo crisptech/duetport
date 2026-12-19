@@ -23,6 +23,8 @@ pub struct Settings {
     pub mini_on_top: bool,
     /// Record what plays, for Home's "Jump back in" and "Your listening". Kept on this PC only.
     pub history: bool,
+    /// A Windows notification when the song changes while Duetport's window is out of sight.
+    pub song_popup: bool,
     /// Duetport's own volume for each service, 0 to 1, on top of the site's own slider.
     pub ytm_volume: f64,
     pub spotify_volume: f64,
@@ -52,6 +54,7 @@ impl Default for Settings {
             close_to_tray: false,
             mini_on_top: true,
             history: true,
+            song_popup: false,
             ytm_volume: 1.0,
             spotify_volume: 1.0,
             last_service: "ytm".into(),
@@ -72,6 +75,7 @@ impl Settings {
             "closeToTray" => self.close_to_tray = value,
             "miniOnTop" => self.mini_on_top = value,
             "history" => self.history = value,
+            "songPopup" => self.song_popup = value,
             _ => return false,
         }
         true
@@ -227,6 +231,8 @@ mod tests {
         assert!(s.set_flag("closeToTray", true) && s.close_to_tray);
         assert!(s.history, "history on by default");
         assert!(s.set_flag("history", false) && !s.history);
+        assert!(!s.song_popup, "song pop-ups off by default");
+        assert!(s.set_flag("songPopup", true) && s.song_popup);
         assert!(!s.set_flag("lastService", true));
     }
 }

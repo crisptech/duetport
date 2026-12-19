@@ -52,6 +52,7 @@
     hovered.clear();
   };
   let playTimer = 0;
+  let playSeq = 0;
 
   return {
     adHint() {
@@ -86,15 +87,29 @@
       return l;
     },
     likeEnd() { unhover(); },
-    // Opens the track's page in place, then presses that page's own Play button.
+    // Opens the track's page in place, presses that page's own Play button, then steps back to
+    // the page the user had (playing goes on), so a song started from Duetport leaves the
+    // Spotify view where it was.
+    // Right after the move the previous page's Play button can still be there (the page draws
+    // the new one a moment later), and pressing it would start the previous track: a button is
+    // taken once it is a new one, or after 1.2 s in case the page reuses it. A step back still
+    // pending from an earlier start is dropped.
     play(link) {
       if (!TRACK.test(link)) return;
-      if (location.pathname !== link) go(link);
+      const sel = 'main [data-testid="action-bar-row"] [data-testid="play-button"]';
+      const moved = location.pathname !== link;
+      const old = moved ? document.querySelector(sel) : null;
+      const me = ++playSeq;
+      if (moved) go(link);
       clearInterval(playTimer);
-      const until = Date.now() + 10000;
+      const t0 = Date.now();
       playTimer = setInterval(() => {
-        const b = location.pathname === link && document.querySelector('main [data-testid="action-bar-row"] [data-testid="play-button"]');
-        if (b) { clearInterval(playTimer); b.click(); } else if (Date.now() > until) clearInterval(playTimer);
+        const b = location.pathname === link && document.querySelector(sel);
+        if (b && (b !== old || Date.now() - t0 > 1200)) {
+          clearInterval(playTimer);
+          b.click();
+          if (moved) setTimeout(() => { if (playSeq === me && location.pathname === link) history.back(); }, 1500);
+        } else if (Date.now() - t0 > 10000) clearInterval(playTimer);
       }, 250);
     },
     // Home's shelves: cards in the page's order, read only while on the home page.
@@ -180,6 +195,18 @@
       return { state: 'ready', items: items.filter((it) => !seen.has(it.href) && seen.add(it.href)) };
     },
     // Songs and episodes: the site's own play button. Everything else: the site's own link.
+    // A song or episode row of a search, album or playlist page (role=row with its own track
+    // link), for Duetport's own add button.
+    rowAt(el) {
+      const row = el && el.closest && el.closest('main [role="row"]');
+      const a = row && row.querySelector('a[href^="/track/"], a[href^="/episode/"]');
+      const title = a && t(a.textContent);
+      if (!title) return null;
+      const artist = Array.from(row.querySelectorAll('a[href^="/artist/"], a[href^="/show/"]')).map((x) => t(x.textContent)).filter(Boolean).join(', ');
+      // Album pages draw no artwork per row; the album's cover is the page header's image.
+      const head = /^\/album\//.test(location.pathname) && document.querySelector('main [data-testid="entity-header"]');
+      return { row, link: a.getAttribute('href'), title, artist, art: imgOf(row) || (head ? imgOf(head) : null) };
+    },
     open(it) {
       if ((it.kind === 'song' || it.kind === 'episode') && it.play && it.play.isConnected) { it.play.click(); return; }
       if (it.a && it.a.isConnected) { it.a.click(); return; }

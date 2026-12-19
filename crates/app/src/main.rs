@@ -7,13 +7,14 @@ mod assets;
 mod log;
 mod selftest;
 mod smtc;
+mod toast;
 mod tray;
 mod views;
 mod winutil;
 
 use app::{App, VERSION};
 use duetport_core::{
-    ServiceConfig, Svc, browser_args::browser_args, history::History, paths::strip_verbatim, settings::Settings, state::Player, update,
+    ServiceConfig, Svc, browser_args::browser_args, history::History, paths::strip_verbatim, queue::Queue, settings::Settings, state::Player, update,
 };
 use log::log;
 use std::{
@@ -43,6 +44,8 @@ pub enum UserEvent {
     TrayClick,
     Tick,
     Script { key: String, value: String },
+    /// The song pop-up was clicked.
+    ToastClick,
 }
 
 const HELP: &str = "Duetport: YouTube Music and Spotify's web player in one window.
@@ -66,10 +69,12 @@ struct Args {
     fixture: bool,
     selftest: Option<PathBuf>,
     keep_media_keys: bool,
+    /// Debug builds: record nothing in the listening history (test runs in a real profile).
+    no_history: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { profile: None, fixture: false, selftest: None, keep_media_keys: false };
+    let mut a = Args { profile: None, fixture: false, selftest: None, keep_media_keys: false, no_history: false };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -80,6 +85,7 @@ fn parse_args() -> Result<Args, String> {
                 a.fixture = true;
             }
             "--keep-webview-media-keys" => a.keep_media_keys = true,
+            "--no-history" if cfg!(debug_assertions) => a.no_history = true,
             "--version" | "-V" => {
                 winutil::attach_parent_console();
                 println!("duetport {VERSION}");
@@ -165,7 +171,10 @@ fn main() {
     log(format!("settings: {note:?}"));
     let history_path = data.join("history.json");
     let (history, note) = History::load(&history_path);
-    log(format!("history: {note:?}, {} plays", history.len()));
+    log(format!("history: {note:?}, {} plays{}", history.len(), if args.no_history { "; nothing recorded this run (--no-history)" } else { "" }));
+    let queue_path = data.join("queue.json");
+    let (queue, note) = Queue::load(&queue_path);
+    log(format!("queue: {note:?}, {} songs waiting", queue.items().len()));
 
     let cfgs = if args.fixture { Svc::ALL.map(ServiceConfig::fixture) } else { Svc::ALL.map(ServiceConfig::real) };
     let shown = Svc::from_key(&settings.last_service).unwrap_or(Svc::Ytm);
@@ -264,6 +273,7 @@ fn main() {
         search: Default::default(),
         history,
         history_path,
+        no_history: args.no_history,
         last_listen: Instant::now(),
         last_pos: None,
         last_history_save: Instant::now(),
@@ -274,6 +284,13 @@ fn main() {
         skip_pressed: None,
         skip_return: None,
         likes: Default::default(),
+        queue,
+        queue_path,
+        hold_sent: [None, None],
+        sleep: Default::default(),
+        popup: Default::default(),
+        toaster: toast::Toaster::new(&data, proxy.clone()),
+        queue_started_ms: None,
     };
     app.layout();
     app.show(shown);
@@ -283,6 +300,8 @@ fn main() {
     app.notify_moved();
 
     let mut selftest = args.selftest.clone().map(|p| selftest::SelfTest::new(p, data.clone()));
+    // The self-test counts song pop-ups but never puts one on screen.
+    app.toaster.dry = selftest.is_some();
     let mut exit_code = 0;
     let mut ctx = Some(ctx);
 
@@ -327,7 +346,7 @@ fn main() {
                         app.on_tray(a, target);
                     }
                 }
-                UserEvent::TrayClick => app.show_main(),
+                UserEvent::TrayClick | UserEvent::ToastClick => app.show_main(),
                 UserEvent::Tick => {
                     app.tick();
                     if let Some(st) = &mut selftest
@@ -347,6 +366,7 @@ fn main() {
                 app.remember_bounds();
                 app.save_settings();
                 app.save_history();
+                app.save_queue();
                 log(format!("exit {exit_code}"));
                 app.mini.take();
                 ctx.take();
@@ -357,6 +377,7 @@ fn main() {
             app.remember_bounds();
             app.save_settings();
             app.save_history();
+            app.save_queue();
             *control_flow = ControlFlow::ExitWithCode(exit_code);
         }
     });

@@ -5,8 +5,9 @@
 Your YouTube Music and Spotify accounts in one Windows window.
 
 Duetport shows each service's own web player, one at a time, inside a single app with a shared
-sidebar, a Home page that searches both and remembers what you play, one player dock, one entry
-in Windows media controls, a tray icon and a small always-on-top player. You sign in with your own accounts. Nothing is downloaded, unlocked or
+sidebar, a Home page that searches both and remembers what you play, one queue that mixes songs
+from both, one player dock, one entry in Windows media controls, a tray icon and a small
+always-on-top player. You sign in with your own accounts. Nothing is downloaded, unlocked or
 copied: playback, ads and account limits are exactly what the services' own websites give you.
 
 > **Unofficial.** Duetport is an independent open-source project by Crisp Tech. It is not
@@ -19,6 +20,8 @@ copied: playback, ads and account limits are exactly what the services' own webs
 ![Searching both services at once (shown with the built-in test pages)](docs/screenshots/search.png)
 
 ![The Spotify view while YouTube Music plays a skippable ad: Skip ad in the dock (shown with the built-in test pages)](docs/screenshots/main.png)
+
+![The queue beside Spotify's page: songs from both services, playing one after another (shown with the built-in test pages)](docs/screenshots/queue.png)
 
 ![Liking a YouTube Music song on Spotify: the green heart lists Spotify's top matches to pick from (shown with the built-in test pages)](docs/screenshots/likes.png)
 
@@ -49,6 +52,23 @@ copied: playback, ads and account limits are exactly what the services' own webs
   you hear on YouTube Music can land in your Spotify Liked Songs, and the other way round. A heart
   is filled when the song is liked there. Duetport never likes anything you did not pick and never
   removes a like; to unlike, use the service itself. The mini player has the hearts too.
+- **One queue for both services.** Queue songs from YouTube Music and Spotify in any mix and
+  they play one after another, each in its own service: near the end of a song Duetport pauses
+  it (about 0.1 s early, so the service does not start a song of its own) and starts the next one
+  in whichever service it is from. The window stays where you are; only the dock changes. Add
+  songs with the **+** next to a search result (or Shift+Enter on it), the **+** in the dock or
+  the mini player for the song playing, or Duetport's **+** that appears on a song row when you
+  point at it inside YouTube Music or Spotify (search, album and playlist pages). The queue panel
+  opens from the dock: drag (or Alt+Up/Down) to reorder, remove, shuffle, clear, or click a song
+  to play it now. A song you start yourself plays at once and the queue carries on after it.
+  **Next** goes to the queue while songs wait. When the queue runs out, the service playing
+  carries on with its own picks. Ads are never cut: a queued song waits until an ad is over. The
+  queue (up to 200 songs) is kept when you quit.
+- **Sleep timer.** The moon in the dock pauses playback in 15, 30, 45 or 60 minutes, or at the
+  end of the song playing.
+- **Song pop-ups (optional, off by default).** When the song changes while Duetport is minimised,
+  in the tray or behind other windows, Windows shows a small silent notice with the song, its
+  artist and artwork. Click it to bring Duetport back. Never for ads.
 - **Says when a service can't load.** If a service's page can't be reached (offline, blocked),
   Duetport says so with a **Try again** button instead of showing a blank page or "Loading".
 - **Skip ad, only when YouTube offers it.** When a YouTube Music ad shows its own Skip button, the
@@ -114,6 +134,13 @@ The installer is not code-signed yet, so Windows SmartScreen may warn the first 
   heart to like the song there. Press the other service's heart to see its top 5 matches for the
   song, then click **Like** on the right one. Change the words and press **Search** if the right
   song is not listed. Esc, the X or a click outside closes the list.
+- **Queue**: press **+** next to a song in the search results (or Shift+Enter on it), the **+** in
+  the dock or the mini player for the song playing, or the round **+** that shows on a song row
+  when you point at it inside a service's page. The queue button in the dock (with the count)
+  opens the panel. In a window at least 900 px wide the panel sits beside the page; narrower, it
+  covers the page until you close it (Esc, the X or a click outside).
+- **Sleep timer**: the moon in the dock. It shows the time left while it runs; choose **Off** to
+  cancel.
 - **Search** (the box at the top of Home, or Ctrl+K anywhere in the window): start typing and both
   lists follow along; no need to press Enter. Use the chips to show only songs, albums, artists,
   playlists or podcasts, the arrow keys to move through results and Enter to pick one. The
@@ -121,7 +148,8 @@ The installer is not code-signed yet, so Windows SmartScreen may warn the first 
   would see there. Each service shows its newest results as soon as it has them, so the faster one
   may be a step ahead. Esc clears the box; Esc again goes back to the service you were in.
 - **Settings** (bottom of the sidebar): restyle, mute ads, listening history (with Clear
-  history), close to tray, mini player on top, update check, and buttons to reload either service.
+  history), song pop-ups, close to tray, mini player on top, update check, and buttons to reload
+  either service.
 - If a sign-in ends on a "There was an issue" page, click **Settings > Reload a service** and
   sign in again from the service's home page.
 
@@ -154,11 +182,16 @@ duetport [options]
   and are not saved.
 - Searches go to each service's own search, exactly as if you typed them on its site. Duetport
   does not store or log what you search for.
+- The queue (`queue.json` in the same folder: each song's title, artist, artwork link and its own
+  link in its service) stays on this PC. Clear empties it.
 - Likes are made with each site's own like button in your signed-in page, so they are saved by
   the service like any other like. Duetport saves no list of them (it only remembers, until you
   quit, which songs you liked from the list) and never removes one.
-- The only request Duetport itself makes is the daily update check to `api.github.com`
-  (turn it off in Settings). Everything else is the services' own pages talking to their own servers.
+- Duetport itself makes only two kinds of requests: the daily update check to `api.github.com`
+  (turn it off in Settings) and, only with song pop-ups on, a copy of the playing song's artwork
+  from the service's own image server (YouTube's or Spotify's, the same picture the page shows),
+  because Windows only shows local pictures in notifications. The last 8 are kept in the `cache`
+  folder. Everything else is the services' own pages talking to their own servers.
 - Ads are never blocked or skipped by Duetport. The optional setting only mutes a service while
   it plays an ad, and Skip ad only shows when YouTube offers its own Skip button and acts only
   when you click.

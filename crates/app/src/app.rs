@@ -10,12 +10,15 @@ use crate::{
 use duetport_core::{
     ServiceConfig, Svc,
     history::History,
-    layout::main_layout,
+    layout::{main_layout, queue_beside, with_queue},
     likes::{self, Likes},
+    popup::Popup,
     protocol::{self, FrameCmd, PageMsg},
+    queue::{self, NewItem, Queue},
     search::{Hit, Kind, Search},
     settings::{Settings, WindowBounds},
-    state::{Effect, Player},
+    sleep::Sleep,
+    state::{Effect, NowPlaying, Player},
     update,
 };
 use serde_json::{Value, json};
@@ -67,6 +70,8 @@ pub struct App {
     pub search: Search,
     pub history: History,
     pub history_path: PathBuf,
+    /// Debug builds' `--no-history`: test runs in a real profile leave the history alone.
+    pub no_history: bool,
     /// When listening time was last added up, and the position then (to notice a replay).
     pub last_listen: Instant,
     pub last_pos: Option<f64>,
@@ -88,6 +93,16 @@ pub struct App {
     pub media_started: [std::cell::Cell<bool>; 2],
     /// Hearts in the dock: the open "like it on the other service" list, and songs liked there.
     pub likes: Likes,
+    /// The mixed queue and its file.
+    pub queue: Queue,
+    pub queue_path: PathBuf,
+    /// The hold last sent to each page (`None`: not sent to its current document yet).
+    pub hold_sent: [Option<bool>; 2],
+    pub sleep: Sleep,
+    pub popup: Popup,
+    pub toaster: crate::toast::Toaster,
+    /// When the queue last asked a service to start a song (the self-test reads it).
+    pub queue_started_ms: Option<u64>,
 }
 
 /// How long after Skip ad the site's ad may still show before its view is brought up.
@@ -115,12 +130,26 @@ impl App {
 
     pub fn layout(&self) {
         let size = self.window.inner_size();
-        let l = main_layout(size.width, size.height, self.window.scale_factor());
+        let scale = self.window.scale_factor();
+        let mut l = main_layout(size.width, size.height, scale);
+        if self.queue.open && queue_beside(size.width, scale) {
+            l = with_queue(l, scale);
+        }
         let _ = self.frame.set_bounds(views::rect(l.frame));
         for v in &self.views {
             let _ = v.set_bounds(views::rect(l.content));
         }
-        self.notify_moved();
+        // A resize can move the queue panel from beside the page to over it, or back.
+        if self.queue.open {
+            self.apply_visibility();
+        } else {
+            self.notify_moved();
+        }
+    }
+
+    /// The queue panel sits beside the service page (else, in a narrow window, it covers it).
+    pub fn queue_beside(&self) -> bool {
+        queue_beside(self.window.inner_size().width, self.window.scale_factor())
     }
 
     pub fn notify_moved(&self) {
@@ -132,7 +161,7 @@ impl App {
     /// the chosen service shows. A service page is its own window on top of the frame, so it
     /// steps aside while the like list is open.
     fn panel_open(&self) -> bool {
-        self.settings_open || self.search.open || self.likes.finder.is_some()
+        self.settings_open || self.search.open || self.likes.finder.is_some() || (self.queue.open && !self.queue_beside())
     }
 
     fn apply_visibility(&self) {
@@ -201,6 +230,7 @@ impl App {
                 "closeToTray": self.settings.close_to_tray,
                 "miniOnTop": self.settings.mini_on_top,
                 "history": self.settings.history,
+                "songPopup": self.settings.song_popup,
             }),
         );
         o.insert("update".into(), self.update.as_ref().map(|r| json!({ "version": r.version, "url": r.url })).unwrap_or(Value::Null));
@@ -208,7 +238,24 @@ impl App {
         o.insert("updateApi".into(), json!(update::RELEASES_API));
         let key = self.player.now_playing(self.now_ms()).and_then(|n| n.track).map(|t| likes::track_key(&t.title, &t.artist));
         o.insert("likes".into(), self.likes.to_json(key.as_deref()));
+        let mut q = self.queue.to_json();
+        q["beside"] = json!(self.queue_beside());
+        o.insert("queue".into(), q);
+        o.insert("sleep".into(), self.sleep.to_json(self.now_ms()));
+        if let Some(n) = o.get_mut("nowPlaying").and_then(Value::as_object_mut) {
+            let np = self.player.now_playing(self.now_ms());
+            // Next goes to the queue while songs wait; the playing song can be queued when it has a link.
+            if self.queue_takes_next() {
+                n.insert("canNext".into(), json!(true));
+            }
+            n.insert("canQueue".into(), json!(np.is_some_and(|n| !n.in_ad && n.track.is_some_and(|t| t.link.is_some()))));
+        }
         s
+    }
+
+    /// Next goes to the queue: songs wait and no ad plays.
+    fn queue_takes_next(&self) -> bool {
+        self.queue.wants_hold() && !self.player.owner().is_some_and(|o| self.player.in_ad(o))
     }
 
     /// Sends the state to the frame and mini player, and updates media controls and the tray.
@@ -224,6 +271,7 @@ impl App {
         }
         self.update_smtc(true);
         let np = self.player.now_playing(self.now_ms());
+        let can_next = np.as_ref().is_some_and(|n| n.can_next) || self.queue_takes_next();
         if let Some(t) = &mut self.tray {
             let tip = match &np {
                 Some(n) => {
@@ -232,13 +280,14 @@ impl App {
                 }
                 None => "Duetport".into(),
             };
-            t.update(np.as_ref().is_some_and(|n| n.playing), np.as_ref().is_some_and(|n| n.can_next), np.as_ref().is_some_and(|n| n.can_previous), &tip);
+            t.update(np.as_ref().is_some_and(|n| n.playing), can_next, np.as_ref().is_some_and(|n| n.can_previous), &tip);
         }
     }
 
     fn update_smtc(&mut self, force_timeline: bool) {
         let now = self.now_ms();
         let np = self.player.now_playing(now);
+        let queue_next = self.queue_takes_next();
         let Some(smtc) = &mut self.smtc else { return };
         match np {
             None => {
@@ -254,7 +303,7 @@ impl App {
                     log(format!("media controls: metadata not set ({e})"));
                 }
                 let _ = smtc.set_status(Some(n.playing));
-                let _ = smtc.set_buttons(n.can_next, n.can_previous);
+                let _ = smtc.set_buttons(n.can_next || queue_next, n.can_previous);
                 if force_timeline || self.last_timeline.elapsed().as_secs() >= 5 {
                     if let (Some(p), Some(d)) = (n.position, n.duration) {
                         let _ = smtc.set_timeline(p, d);
@@ -297,7 +346,7 @@ impl App {
     fn track_listening(&mut self) {
         let dt = self.last_listen.elapsed().as_secs_f64();
         self.last_listen = Instant::now();
-        if !self.settings.history {
+        if !self.settings.history || self.no_history {
             return;
         }
         let Some(np) = self.player.now_playing(self.now_ms()) else { return };
@@ -365,6 +414,11 @@ impl App {
         self.check_wake();
         self.track_listening();
         self.check_skip();
+        let fx = self.queue.tick(&self.player, self.now_ms());
+        self.apply_queue(fx);
+        self.sync_hold();
+        self.check_sleep();
+        self.check_popup();
         // While a search runs, ask the pages for their results. Asking from here keeps working
         // when a hidden page's own timers are slowed down.
         if self.search.any_searching() {
@@ -404,6 +458,7 @@ impl App {
             self.settings_dirty = false;
             self.save_settings();
         }
+        self.save_queue();
         if self.history.dirty && self.last_history_save.elapsed().as_secs() >= HISTORY_SAVE_SECS {
             self.save_history();
         }
@@ -566,6 +621,116 @@ impl App {
         self.push_state();
     }
 
+    // ---- queue, sleep timer, song pop-up -----------------------------------------------------
+
+    pub fn save_queue(&mut self) {
+        if self.queue.dirty
+            && let Err(e) = self.queue.save(&self.queue_path)
+        {
+            log(format!("queue not saved: {e}"));
+        }
+    }
+
+    fn apply_queue(&mut self, fx: Vec<queue::Action>) {
+        let mut changed = false;
+        for a in fx {
+            match a {
+                queue::Action::Open { svc, link } => {
+                    self.queue_started_ms = Some(self.now_ms());
+                    log(format!("queue: start a song in {} ({} waiting)", svc.key(), self.queue.items().len()));
+                    self.page_cmd(svc, "open", Some(json!({ "link": link })));
+                }
+                queue::Action::Pause(s) => {
+                    log(format!("queue: {} went on past the song's end; pausing it", s.key()));
+                    self.page_cmd(s, "pause", None);
+                }
+                queue::Action::Changed => changed = true,
+            }
+        }
+        if changed {
+            if let Some(n) = self.queue.note() {
+                log(format!("queue: {}", if self.queue.stopped() { "stopped, songs would not start" } else if n.contains("skipped") { "a song did not start; skipped" } else { "note" }));
+            }
+            self.save_queue();
+            self.push_state();
+        }
+    }
+
+    fn queue_add(&mut self, n: NewItem, from: &str) {
+        let svc = n.svc;
+        match self.queue.add(n) {
+            Some(_) => log(format!("queue: added a {} song from {from} ({} waiting)", svc.key(), self.queue.items().len())),
+            None => log(format!("queue: full ({} songs), nothing added", queue::MAX_ITEMS)),
+        }
+        self.save_queue();
+        self.push_state();
+    }
+
+    /// The pages hold each song just before its end while something should follow it: a queued
+    /// song, or the sleep timer set to the end of the song.
+    fn sync_hold(&mut self) {
+        let want = self.queue.wants_hold() || self.sleep.wants_hold();
+        for svc in Svc::ALL {
+            if self.hold_sent[svc.idx()] != Some(want) && self.player.get(svc).loaded {
+                self.hold_sent[svc.idx()] = Some(want);
+                self.page_cmd(svc, "hold", Some(json!({ "on": want })));
+            }
+        }
+    }
+
+    /// A page held its song at the end (or the song played out).
+    fn on_ended(&mut self, svc: Svc) {
+        if self.sleep.wants_hold() && self.player.owner() == Some(svc) {
+            self.sleep = Sleep::Off;
+            log("sleep timer: the song ended; staying paused");
+            let fx = self.queue.rest();
+            self.apply_queue(fx);
+            self.push_state();
+            return;
+        }
+        let fx = self.queue.ended(svc, &self.player, self.now_ms());
+        self.apply_queue(fx);
+    }
+
+    fn check_sleep(&mut self) {
+        let in_ad = self.player.owner().is_some_and(|o| self.player.in_ad(o));
+        if self.sleep.due(self.now_ms(), in_ad) {
+            self.sleep = Sleep::Off;
+            match self.player.owner().filter(|o| self.player.get(*o).playing) {
+                Some(o) => {
+                    log(format!("sleep timer: pausing {}", o.key()));
+                    self.page_cmd(o, "pause", None);
+                }
+                None => log("sleep timer: nothing was playing"),
+            }
+            let fx = self.queue.rest();
+            self.apply_queue(fx);
+            self.push_state();
+        }
+    }
+
+    /// Duetport's window is out of sight: hidden to the tray, minimised or behind another window.
+    fn out_of_sight(&self) -> bool {
+        let h = self.window.hwnd();
+        !winutil::is_visible(h) || winutil::is_minimized(h) || !winutil::is_foreground(h)
+    }
+
+    fn check_popup(&mut self) {
+        let np = self.player.now_playing(self.now_ms());
+        let allowed = self.settings.song_popup && self.mini.is_none() && self.out_of_sight();
+        if self.popup.tick(np.as_ref(), allowed, self.now_ms())
+            && let Some(n) = np
+        {
+            self.song_popup(&n);
+        }
+    }
+
+    fn song_popup(&mut self, n: &NowPlaying) {
+        let Some(t) = n.track.as_ref() else { return };
+        log(format!("song pop-up for {}", n.svc.key()));
+        self.toaster.show(t.title.clone(), t.artist.clone(), n.svc.label(), t.artwork.clone());
+    }
+
     // ---- commands to pages ------------------------------------------------------------------
 
     pub fn page_cmd(&self, svc: Svc, cmd: &str, arg: Option<Value>) {
@@ -614,6 +779,15 @@ impl App {
     /// play/pause/toggle/next/previous, aimed at the named service, else the one that owns the
     /// bar, else the one on screen.
     pub fn media(&mut self, cmd: &str, explicit: Option<Svc>) {
+        // Next plays the next queued song while songs wait (not during an ad: that is the site's).
+        if cmd == "next"
+            && explicit.is_none_or(|s| self.player.owner().is_none_or(|o| o == s))
+            && let Some(fx) = self.queue.next(&self.player, self.now_ms())
+        {
+            log("media next -> the queue");
+            self.apply_queue(fx);
+            return;
+        }
         let target = self.player.target(explicit);
         let cmd = if cmd == "toggle" { self.player.toggle_cmd(target) } else { cmd };
         log(format!("media {cmd} -> {}", target.key()));
@@ -691,12 +865,27 @@ impl App {
                 }
                 return;
             }
+            PageMsg::Ended { held, left, forced } => {
+                log(format!(
+                    "{} song ended ({})",
+                    svc.key(),
+                    if held { format!("held, {:.2} s before the end{}", left.unwrap_or(f64::NAN), if forced { ", media paused directly" } else { "" }) } else { "played out".into() }
+                ));
+                return self.on_ended(svc);
+            }
+            PageMsg::QueueAdd { link, title, artist, art } => return self.queue_add(NewItem { svc, link, title, artist, art }, "its page"),
             PageMsg::SearchKey => {
                 self.show_main();
                 return self.set_home_open(true);
             }
             m => m,
         };
+        // Starts and stops go to the log with the position: how long a start or a hand-off takes.
+        if let PageMsg::Playback { playing, t, .. } = &msg
+            && *playing != self.player.get(svc).playing
+        {
+            log(format!("{} {} at {:.2} s", svc.key(), if *playing { "plays" } else { "stops" }, t.unwrap_or(f64::NAN)));
+        }
         match &msg {
             PageMsg::Ready => self.media_started[svc.idx()].set(false),
             PageMsg::Playback { playing: true, t: Some(t), .. } if *t > 0.2 => self.media_started[svc.idx()].set(true),
@@ -711,6 +900,8 @@ impl App {
         }
         if msg == PageMsg::Ready {
             log(format!("{} page ready {} at {} ms", svc.key(), redact(source), self.now_ms()));
+            // A new document: it needs the hold again.
+            self.hold_sent[svc.idx()] = None;
             if !self.ready_logged[svc.idx()] {
                 self.ready_logged[svc.idx()] = true;
                 log(format!("startup: {} first ready at {} ms", svc.key(), self.now_ms()));
@@ -862,6 +1053,67 @@ impl App {
                 if let Some(m) = &self.mini {
                     let _ = m.window.drag_window();
                 }
+            }
+            FrameCmd::QueuePanel(open) => {
+                self.queue.open = open;
+                if open {
+                    self.close_likes();
+                }
+                self.layout();
+                self.apply_visibility();
+                self.push_state();
+            }
+            FrameCmd::QueueAdd { svc, id, idx } => {
+                let Some(hit) = self.search.hit(svc, id, idx) else {
+                    log("queue: that result is no longer current");
+                    return;
+                };
+                let Some(link) = hit.link.clone() else {
+                    log("queue: that result has no song link");
+                    return;
+                };
+                // A YouTube Music subtitle reads "Artist · Album · 3:12": the artist is the first part.
+                let artist = hit.subtitle.split(" · ").next().unwrap_or("").to_string();
+                let n = NewItem { svc, link, title: hit.title.clone(), artist, art: hit.art.clone() };
+                self.queue_add(n, "search");
+            }
+            FrameCmd::QueueAddPlaying => {
+                let np = self.player.now_playing(self.now_ms()).filter(|n| !n.in_ad);
+                let n = np.and_then(|n| {
+                    let t = n.track?;
+                    Some(NewItem { svc: n.svc, link: t.link?, title: t.title, artist: t.artist, art: t.artwork })
+                });
+                match n {
+                    Some(n) => self.queue_add(n, "the player"),
+                    None => log("queue: the playing song has no link to add"),
+                }
+            }
+            FrameCmd::QueuePlay(id) => {
+                let fx = self.queue.play_now(id, &self.player, self.now_ms());
+                self.apply_queue(fx);
+            }
+            FrameCmd::QueueRemove(id) => {
+                let fx = self.queue.remove(id);
+                self.apply_queue(fx);
+            }
+            FrameCmd::QueueMove { id, to } => {
+                let fx = self.queue.move_to(id, to);
+                self.apply_queue(fx);
+            }
+            FrameCmd::QueueShuffle => {
+                let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
+                let fx = self.queue.shuffle(seed);
+                self.apply_queue(fx);
+            }
+            FrameCmd::QueueClear => {
+                let fx = self.queue.clear();
+                log("queue: cleared");
+                self.apply_queue(fx);
+            }
+            FrameCmd::Sleep(set) => {
+                self.sleep = Sleep::set(set, self.now_ms());
+                log(format!("sleep timer: {set:?}"));
+                self.push_state();
             }
             FrameCmd::UpdateResult(body) => {
                 self.settings.last_update_check = Some(unix_now());

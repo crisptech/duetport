@@ -9,7 +9,8 @@
 // with adHint(), signedIn(), search(q), collect(q) and open(item), and optionally link() (the
 // playing track's own link), adSkip() (the site's own Skip button, when it is up), play(link)
 // (open a track link and start it), picks() (what the site's home page shows), likeNow() (the
-// playing song's like button: { button, liked }) and likeOf(item) (a search result's).
+// playing song's like button: { button, liked }), likeOf(item) (a search result's) and
+// rowAt(el) (the song row `el` is in: { row, link, title, artist, art }, or null).
 (function (CFG, SVC) {
   'use strict';
   if (window.top !== window) return;
@@ -98,7 +99,56 @@
     el.addEventListener('timeupdate', () => {
       // A drift correction now and then; the host moves the position on by itself.
       if (el === main && Date.now() - lastPlaybackAt > 5000) sendPlayback(true);
+      if (el === main) nearEnd(el);
     });
+    el.addEventListener('ended', () => { if (el === main && !el.__dpHeld) post('ended', { held: false }); });
+  };
+
+  // ---- Hold at the end --------------------------------------------------------------------
+  // While the host says what comes next (a queued song, or a sleep timer set to the end of the
+  // song), this page pauses its own player just before the song ends, so the site does not go
+  // on to a song of its own choosing, and says so ('ended'). Never during an ad: an ad always
+  // plays to its end. A song held once is not held again if the user plays its last moment.
+  const HOLD_LEAD_S = 1.5; // from here to the end a timer is set, finer than timeupdate's ~250 ms
+  const HOLD_CUT_S = 0.12; // the pause lands this long before the end
+  let hold = false;
+  let holdTimer = 0;
+  let heldSong = '';
+  const adNow = () => { try { return !!SVC.adHint(); } catch (_) { return false; } };
+  const songOf = (el) => lastMeta + '|' + Math.round(el.duration);
+  const holdNow = (el) => {
+    holdTimer = 0;
+    if (!hold || el !== main || el.paused || el.ended || lastAd || adNow() || heldSong === songOf(el)) return;
+    heldSong = songOf(el);
+    el.__dpHeld = true;
+    let force = 0;
+    let forced = false;
+    const done = () => {
+      el.removeEventListener('pause', done);
+      clearTimeout(force);
+      post('ended', { held: true, left: Math.max(0, el.duration - el.currentTime), forced });
+      setTimeout(() => { el.__dpHeld = false; }, 1000);
+    };
+    el.addEventListener('pause', done);
+    // The site's own pause keeps its own state right (a media element paused behind Spotify's
+    // back left its button on "Pause" once). Only if the site does nothing is the media paused.
+    if (call('pause')) force = setTimeout(() => { if (!el.paused) { forced = true; el.pause(); } }, 400);
+    else { forced = true; el.pause(); }
+  };
+  function nearEnd(el) {
+    // Once a held song is well back from its end (the same song queued again, or started
+    // over), it can be held again.
+    if (heldSong && el.duration - el.currentTime > HOLD_LEAD_S + 1) heldSong = '';
+    if (!hold || holdTimer || el.paused || lastAd) return;
+    const d = el.duration;
+    if (!isFinite(d) || d < 5) return;
+    const left = (d - el.currentTime) / (el.playbackRate || 1);
+    if (left > HOLD_LEAD_S || left <= 0) return;
+    holdTimer = setTimeout(() => holdNow(el), Math.max(0, (left - HOLD_CUT_S) * 1000));
+  }
+  const setHold = (on) => {
+    hold = !!on;
+    if (!hold && holdTimer) { clearTimeout(holdTimer); holdTimer = 0; }
   };
   const HMP = HTMLMediaElement.prototype;
 
@@ -299,7 +349,8 @@
   const send = (items, done) => {
     if (srch.mode === 'like') { sendMatches(items, done); return; }
     found = { id: srch.id, items };
-    post('results', { id: srch.id, done, items: items.map((it, idx) => ({ kind: it.kind, title: it.title, subtitle: it.subtitle || '', art: it.art || null, explicit: !!it.explicit, idx })) });
+    // link: the item's own address; the host keeps it only for songs (for the queue).
+    post('results', { id: srch.id, done, items: items.map((it, idx) => ({ kind: it.kind, title: it.title, subtitle: it.subtitle || '', art: it.art || null, explicit: !!it.explicit, link: it.href || null, idx })) });
     if (done) srch.settled = true;
   };
   // Reads the page; sends a changed list right away and the settled one after SETTLE_MS quiet.
@@ -363,6 +414,134 @@
     }
   }, true);
 
+  // ---- Add to Duetport's queue, from the site's own song rows ---------------------------------
+  // One small button of ours, in its own closed shadow root on <html>, outside the site's
+  // elements, so a re-render of the page cannot remove it. While the pointer is over a song row
+  // it sits just left of the row's own trailing controls (like, menu), never over them. Pressing
+  // it adds the row's song to Duetport's queue; it does nothing on the page itself.
+  const ADD_SIZE = 26;
+  let addHost = null, addRow = null, addInfo = null, addHide = 0, addTick = 0, addFlash = 0;
+  const addSheet = () => {
+    const sh = new CSSStyleSheet();
+    sh.replaceSync(':host{all:initial}'
+      + 'div{box-sizing:border-box;width:' + ADD_SIZE + 'px;height:' + ADD_SIZE + 'px;border-radius:50%;display:grid;place-items:center;cursor:pointer;'
+      + 'background:#1c1c24;color:#efeef4;border:1px solid rgba(255,255,255,.22);box-shadow:0 2px 8px rgba(0,0,0,.45);transition:background .12s,transform .12s}'
+      + 'div:hover{background:#2c2c38}div:active{transform:scale(.92)}div.done{background:#2f7d55;border-color:#6ee7a8}'
+      + 'svg{width:15px;height:15px;display:block}');
+    return sh;
+  };
+  const makeAdd = () => {
+    addHost = document.createElement('div');
+    const st = addHost.style;
+    for (const [k, v] of [['position', 'fixed'], ['z-index', '2147483647'], ['left', '0'], ['top', '0'], ['width', ADD_SIZE + 'px'], ['height', ADD_SIZE + 'px'], ['margin', '0'], ['padding', '0'], ['display', 'none']]) st.setProperty(k, v, 'important');
+    addHost.setAttribute('aria-hidden', 'false');
+    const root = addHost.attachShadow({ mode: 'closed' });
+    root.adoptedStyleSheets = [addSheet()];
+    const b = document.createElement('div');
+    b.setAttribute('role', 'button');
+    b.tabIndex = 0;
+    b.title = 'Add to Duetport queue';
+    b.setAttribute('aria-label', 'Add to Duetport queue');
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M4 6h11M4 11h11M4 16h7M17 13v7M13.5 16.5h7');
+    for (const [k, v] of [['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '2'], ['stroke-linecap', 'round']]) p.setAttribute(k, v);
+    svg.appendChild(p);
+    b.appendChild(svg);
+    root.appendChild(b);
+    // Listeners on the host: clicks inside the shadow root arrive here, and the page's own
+    // listeners further up never see them.
+    const add = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (!addInfo) return;
+      post('queueAdd', { link: addInfo.link, title: addInfo.title, artist: addInfo.artist || '', art: addInfo.art || null });
+      b.classList.add('done'); b.title = 'Added to Duetport queue';
+      clearTimeout(addFlash); addFlash = setTimeout(() => { b.classList.remove('done'); b.title = 'Add to Duetport queue'; }, 1200);
+    };
+    addHost.addEventListener('click', add);
+    addHost.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') add(e); });
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'dblclick', 'contextmenu']) addHost.addEventListener(t, (e) => e.stopPropagation());
+    document.documentElement.appendChild(addHost);
+  };
+  const rowAt = (el) => { try { return SVC.rowAt(el); } catch (_) { return null; } };
+  const hideAdd = () => {
+    clearTimeout(addHide); addHide = 0;
+    clearInterval(addTick); addTick = 0;
+    addRow = null; addInfo = null;
+    if (addHost) addHost.style.setProperty('display', 'none', 'important');
+  };
+  // In the rightmost free gap left of the row's own trailing controls (like, menu), on the
+  // row's middle, top or bottom line: never over one of the row's buttons or links where such a
+  // gap exists. Links count by their text, not their box (a column-wide link with short text
+  // leaves room). Hidden when the row is gone or out of view.
+  const ADD_GAP = 4;
+  const textBox = (c) => {
+    const b = c.getBoundingClientRect();
+    if (c.tagName !== 'A') return b;
+    try {
+      const rg = document.createRange(); rg.selectNodeContents(c);
+      const t = rg.getBoundingClientRect();
+      if (t.width && t.height) return { left: Math.max(b.left, t.left), right: Math.min(b.right, t.right), top: Math.max(b.top, t.top), bottom: Math.min(b.bottom, t.bottom), width: 1, height: 1 };
+    } catch (_) { /* the box then */ }
+    return b;
+  };
+  const freeX = (r, top, boxes, edge) => {
+    const lo = r.left + r.width * 0.3;
+    const busy = boxes.filter((b) => b.bottom > top && b.top < top + ADD_SIZE);
+    let x = edge - ADD_GAP - ADD_SIZE;
+    for (let i = 0; i < 40 && x >= lo; i++) {
+      const hit = busy.find((b) => b.right + ADD_GAP > x && b.left - ADD_GAP < x + ADD_SIZE);
+      if (!hit) return x;
+      x = hit.left - ADD_GAP - ADD_SIZE;
+    }
+    return null;
+  };
+  const placeAdd = () => {
+    if (!addRow || !addRow.isConnected) { hideAdd(); return; }
+    const r = addRow.getBoundingClientRect();
+    if (r.height < 20 || r.bottom < 0 || r.top > innerHeight) { hideAdd(); return; }
+    const boxes = [];
+    let edge = r.right - ADD_GAP;
+    for (const c of addRow.querySelectorAll('button, [role="button"], a, input, tp-yt-paper-icon-button')) {
+      const b = c.getBoundingClientRect();
+      // Skip what is not drawn and a link spanning the whole row.
+      if (!b.width || !b.height || b.width > r.width * 0.6) continue;
+      boxes.push(textBox(c));
+      if (c.tagName !== 'A' && b.left > r.left + r.width * 0.55 && b.left < edge) edge = b.left;
+    }
+    const mid = r.top + (r.height - ADD_SIZE) / 2;
+    let top = mid;
+    let x = freeX(r, mid, boxes, edge);
+    for (const t of [r.top + 3, r.bottom - 3 - ADD_SIZE]) {
+      if (x !== null || r.height < ADD_SIZE + 12) break;
+      x = freeX(r, t, boxes, edge);
+      if (x !== null) top = t;
+    }
+    if (x === null) x = Math.max(r.left + r.width * 0.3, edge - ADD_GAP - ADD_SIZE);
+    if (!addHost || !addHost.isConnected) makeAdd();
+    addHost.style.setProperty('left', Math.round(x) + 'px', 'important');
+    addHost.style.setProperty('top', Math.round(top) + 'px', 'important');
+    addHost.style.setProperty('display', 'block', 'important');
+  };
+  if (SVC.rowAt) {
+    document.addEventListener('pointerover', (e) => {
+      if (addHost && e.target === addHost) { clearTimeout(addHide); addHide = 0; return; }
+      const r = rowAt(e.target);
+      if (r && r.link && r.title) {
+        clearTimeout(addHide); addHide = 0;
+        addInfo = r;
+        if (addRow !== r.row) { addRow = r.row; placeAdd(); }
+        // The site draws its own row controls a moment after the pointer arrives: place again.
+        if (!addTick) addTick = setInterval(placeAdd, 400);
+      } else if (addRow && !addHide) addHide = setTimeout(hideAdd, 250);
+    }, true);
+    addEventListener('scroll', () => { if (addRow) placeAdd(); }, true);
+    // The pointer left the page (this runs before <html> exists, so listen on the document).
+    document.addEventListener('pointerout', (e) => { if (!e.relatedTarget && addRow) hideAdd(); }, true);
+  }
+
   // ---- Commands from the host -----------------------------------------------------------------
   const call = (action) => {
     const h = handlers[action];
@@ -388,6 +567,7 @@
       case 'likePoll': likePoll(); break;
       case 'likeEnd': likeEnd(); break;
       case 'volume': if (arg) setLevel(arg.v); break;
+      case 'hold': setHold(arg && arg.on); break;
       // Only through the page's own seek handler (offered only when it has one).
       case 'seek': {
         const h = handlers.seekto;

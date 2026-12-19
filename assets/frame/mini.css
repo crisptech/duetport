@@ -22,7 +22,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .glow { position: absolute; inset: 0; pointer-events: none; }
 .glow img { position: absolute; left: -10%; top: -150%; width: 60%; height: 400%; object-fit: cover; filter: blur(32px) saturate(1.5); opacity: 0.35; }
 .glow::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent 15%, var(--bg) 60%); }
-.art, .txt, .ctl, .win, .skip, .hearts { position: relative; }
+.art, .txt, .ctl, .win, .skip, .hearts, .qadd { position: relative; }
 .art {
   width: 56px; height: 56px; flex: none; border-radius: 10px; overflow: hidden;
   display: grid; place-items: center; background: color-mix(in srgb, var(--tone) 14%, var(--raised));
@@ -56,3 +56,8 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .heart path { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linejoin: round; }
 .heart:hover { background: var(--raised); }
 .heart.liked path { fill: currentColor; }
+/* Add the song playing to Duetport's queue. */
+.qadd { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: #b9b8c6; }
+.qadd:hover { background: var(--raised); color: #fff; }
+.qadd.flash { animation: flash 0.9s ease; }
+@keyframes flash { 30% { color: #6ee7a8; background: rgba(110, 231, 168, 0.16); } }

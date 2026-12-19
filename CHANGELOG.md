@@ -4,6 +4,17 @@ All notable changes to Duetport are listed here. Versions follow [Semantic Versi
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-18
+
+One queue for both services, a sleep timer and song pop-ups.
+
+- Queue songs from YouTube Music and Spotify in any mix and they play one after another, each in its own service. Near the end of a song Duetport pauses it (about 0.1 s early, so the service does not start a song of its own) and starts the next queued song in whichever service it is from. The window stays where you are; only the dock changes. Add songs with the **+** next to a song in the search results (or Shift+Enter), the **+** in the dock or the mini player for the song playing, or the round **+** Duetport shows on a song row when you point at it inside YouTube Music or Spotify (search, album and playlist pages). The queue button in the dock opens the queue beside the page (or over it in a window under 900 px wide): drag or Alt+Up/Down to reorder, remove, shuffle, clear, or click a song to play it now. A song you start yourself plays at once and the queue goes on after it; Next goes to the queue while songs wait. When the queue runs out, the service playing carries on with its own picks. Ads are never cut: a queued song waits until the ad is over. The queue (up to 200 songs) is kept when you quit. Tried on the real sites (muted): 13 song ends were paused 0.09 to 0.12 s early (mean 0.105 s) and no site started a song of its own after one; from that pause to the next song playing took a median 0.33 s (at most 0.47 s) into YouTube Music and 1.54 s (at most 1.93 s) into Spotify, 6 hand-offs each way; a 16 s YouTube Music ad met on the way played in full. One Spotify track of 7 never played in Spotify's web player (its page showed Pause but made no sound, also when retried); the queue skips such a song after 20 s and says so. Duetport's in-page **+** showed inside the row, over no button or link, and added the right song on 145 of 145 song rows (YouTube Music 111, Spotify 34).
+- Sleep timer: the moon in the dock pauses playback in 15, 30, 45 or 60 minutes, or at the end of the song playing. The dock shows the time left.
+- Song pop-ups (Settings, off by default): when the song changes while Duetport is minimised, in the tray or behind other windows, Windows shows a small silent notice with the song, its artist and artwork. Clicking it brings Duetport back. Never for ads, and none while the mini player is open. For the artwork Duetport copies the song's picture from the service's own image server into a small cache (the last 8), because Windows only shows local pictures in notifications.
+- Fixed: starting a Spotify song from Duetport less than a moment after another one could play the earlier song again, because Duetport pressed the previous track's Play button before Spotify drew the new one.
+
+Measured on Windows 11, WebView2 159, against 0.4.1 (median of 5 interleaved runs on the built-in test pages): startup unchanged (window ready 481 ms vs 482 ms), idle 0.06% CPU vs 0.07% and 218.7 MB private memory vs 218.8 MB. Installer 1.92 MB (0.4.1: 1.88 MB). 119 unit tests and 105 built-in self-test checks pass (0.4.1: 96 and 84).
+
 ## 0.4.1 - 2026-12-18
 
 Liking a song on Spotify from the list works again.

@@ -4,6 +4,7 @@
 //! other frames can reach the same channel, so the URL is checked before anything is parsed.
 
 use crate::likes::{self, Match};
+use crate::sleep::SleepSet;
 use crate::search::{self, Hit, Kind};
 use crate::svc::{ServiceConfig, Svc};
 use serde_json::Value;
@@ -54,6 +55,13 @@ pub enum PageMsg {
     LikeMatches { id: u32, outcome: Result<Vec<Match>, String>, done: bool },
     /// Whether pressing the like button of match `idx` of like search `id` took.
     LikeSaved { id: u32, idx: u32, ok: bool },
+    /// The song came to its end. `held`: the page paused it just before the end because the host
+    /// asked it to hold (a queue song or a sleep timer comes next), `left` seconds before the end;
+    /// otherwise the media really ended.
+    /// `forced`: the site's own pause did nothing, so the media element was paused directly.
+    Ended { held: bool, left: Option<f64>, forced: bool },
+    /// The user pressed Duetport's add button on a song row inside the service page.
+    QueueAdd { link: String, title: String, artist: String, art: Option<String> },
 }
 
 /// Splits `scheme://host[:port]/...` and returns (scheme, lowercased host).
@@ -147,8 +155,23 @@ pub fn track_link(svc: Svc, s: &str) -> Option<String> {
     }
 }
 
+/// A song link as a page lists it, cut down to the plain track link: YouTube Music's
+/// `watch?v=<id>&list=..` keeps only the id, Spotify's `/track/<id>?si=..` drops the query.
+/// Anything that is not a song or episode link of that service is `None`.
+pub fn song_link(svc: Svc, s: &str) -> Option<String> {
+    if s.len() > MAX_URL {
+        return None;
+    }
+    let s = s.trim_start_matches("https://music.youtube.com/").trim_start_matches("https://open.spotify.com");
+    let plain = match svc {
+        Svc::Ytm => s.split('&').next()?,
+        Svc::Spotify => s.split(['?', '#']).next()?,
+    };
+    track_link(svc, plain)
+}
+
 /// Result-shaped items: no title or no usable idx, dropped.
-fn parse_items(items: &Value, max: usize) -> Option<Vec<Hit>> {
+fn parse_items(svc: Svc, items: &Value, max: usize) -> Option<Vec<Hit>> {
     Some(
         items
             .as_array()?
@@ -162,6 +185,7 @@ fn parse_items(items: &Value, max: usize) -> Option<Vec<Hit>> {
                     subtitle: text(&it["subtitle"]),
                     art: it["art"].as_str().and_then(image_url),
                     explicit: it["explicit"].as_bool().unwrap_or(false),
+                    link: it["link"].as_str().and_then(|l| song_link(svc, l)),
                     idx,
                 })
             })
@@ -173,13 +197,13 @@ fn parse_items(items: &Value, max: usize) -> Option<Vec<Hit>> {
 /// `{"id":3,"done":true,"items":[{"kind":"song","title":"..","subtitle":"..","art":"https://..",
 /// "explicit":true,"idx":0}]}` or `{"id":3,"error":"..."}`. Items without a title or a usable idx
 /// are dropped. `done` defaults to true; an error is always final.
-fn parse_results(data: &Value) -> Option<PageMsg> {
+fn parse_results(svc: Svc, data: &Value) -> Option<PageMsg> {
     let id = u32::try_from(data.get("id")?.as_u64()?).ok()?;
     if let Some(e) = data.get("error").filter(|e| !e.is_null()) {
         let e = text(e);
         return Some(PageMsg::Results { id, outcome: Err(if e.is_empty() { "Search failed".into() } else { e }), done: true });
     }
-    let hits = parse_items(data.get("items")?, search::MAX_HITS)?;
+    let hits = parse_items(svc, data.get("items")?, search::MAX_HITS)?;
     let done = data.get("done").and_then(Value::as_bool).unwrap_or(true);
     Some(PageMsg::Results { id, outcome: Ok(hits), done })
 }
@@ -245,13 +269,26 @@ pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
         "playback" => PageMsg::Playback { playing: data["playing"].as_bool()?, t: num(&data["t"]), d: num(&data["d"]) },
         "ad" => PageMsg::AdHint(data["active"].as_bool()?),
         "adskip" => PageMsg::AdSkippable(data["skippable"].as_bool()?),
-        "picks" => PageMsg::Picks { v: u32::try_from(data["v"].as_u64()?).ok()?, items: parse_items(&data["items"], MAX_PICKS)? },
+        "picks" => PageMsg::Picks { v: u32::try_from(data["v"].as_u64()?).ok()?, items: parse_items(svc, &data["items"], MAX_PICKS)? },
         "account" => PageMsg::SignedIn(data["signedIn"].as_bool()),
         "theme" => PageMsg::Theme(data["applied"].as_bool()?),
-        "results" => parse_results(&data)?,
+        "results" => parse_results(svc, &data)?,
         "key" if data["name"] == "search" => PageMsg::SearchKey,
         "liked" => PageMsg::Liked(data["liked"].as_bool()),
         "likeResults" => parse_like_matches(&data)?,
+        "ended" => PageMsg::Ended { held: data["held"].as_bool()?, left: num(&data["left"]), forced: data["forced"].as_bool().unwrap_or(false) },
+        "queueAdd" => {
+            let title = text(&data["title"]);
+            if title.is_empty() {
+                return None;
+            }
+            PageMsg::QueueAdd {
+                link: song_link(svc, data["link"].as_str()?)?,
+                title,
+                artist: text(&data["artist"]),
+                art: data["art"].as_str().and_then(image_url),
+            }
+        }
         "likeSaved" => PageMsg::LikeSaved {
             id: u32::try_from(data["id"].as_u64()?).ok()?,
             idx: u32::try_from(data["idx"].as_u64()?).ok()?,
@@ -306,6 +343,21 @@ pub enum FrameCmd {
     Expand,
     /// From the mini player: start a window drag.
     Drag,
+    /// Open or close the queue panel.
+    QueuePanel(bool),
+    /// Add result `idx` of search `id` of `svc` to the queue (the link comes from our side).
+    QueueAdd { svc: Svc, id: u32, idx: u32 },
+    /// Add the song now playing to the queue.
+    QueueAddPlaying,
+    /// Play this queued song now.
+    QueuePlay(u32),
+    QueueRemove(u32),
+    /// Move a queued song to position `to`.
+    QueueMove { id: u32, to: usize },
+    QueueShuffle,
+    QueueClear,
+    /// Set the sleep timer.
+    Sleep(SleepSet),
     /// The release JSON the frame fetched (it may be an error body).
     UpdateResult(String),
     OpenUpdate,
@@ -354,6 +406,27 @@ pub fn parse_frame(body: &str) -> Option<FrameCmd> {
         "mini" => FrameCmd::Mini(v.get("open")?.as_bool()?),
         "expand" => FrameCmd::Expand,
         "drag" => FrameCmd::Drag,
+        "queuePanel" => FrameCmd::QueuePanel(v.get("open")?.as_bool()?),
+        "queueAdd" => FrameCmd::QueueAdd {
+            svc: svc()?,
+            id: u32::try_from(v.get("id")?.as_u64()?).ok()?,
+            idx: u32::try_from(v.get("idx")?.as_u64()?).ok()?,
+        },
+        "queueAddPlaying" => FrameCmd::QueueAddPlaying,
+        "queuePlay" => FrameCmd::QueuePlay(u32::try_from(v.get("id")?.as_u64()?).ok()?),
+        "queueRemove" => FrameCmd::QueueRemove(u32::try_from(v.get("id")?.as_u64()?).ok()?),
+        "queueMove" => FrameCmd::QueueMove { id: u32::try_from(v.get("id")?.as_u64()?).ok()?, to: usize::try_from(v.get("to")?.as_u64()?).ok()? },
+        "queueShuffle" => FrameCmd::QueueShuffle,
+        "queueClear" => FrameCmd::QueueClear,
+        "sleep" => FrameCmd::Sleep(if v.get("end").and_then(Value::as_bool) == Some(true) {
+            SleepSet::EndOfSong
+        } else {
+            match v.get("mins")?.as_u64()? {
+                0 => SleepSet::Off,
+                m @ 1..=600 => SleepSet::Mins(m as u32),
+                _ => return None,
+            }
+        }),
         "updateResult" => FrameCmd::UpdateResult(v.get("body")?.as_str()?.chars().take(256 * 1024).collect()),
         "openUpdate" => FrameCmd::OpenUpdate,
         "quit" => FrameCmd::Quit,
@@ -489,7 +562,7 @@ mod tests {
         let PageMsg::Results { id, outcome: Ok(h), done: true } = m else { panic!("{m:?}") };
         assert_eq!(id, 4);
         assert_eq!(h.len(), 3, "untitled, idx-less and out-of-range items are dropped");
-        assert_eq!(h[0], Hit { kind: Kind::Song, title: "Hope".into(), subtitle: "XXXTENTACION".into(), art: Some("https://i.scdn.co/image/x".into()), explicit: true, idx: 0 });
+        assert_eq!(h[0], Hit { kind: Kind::Song, title: "Hope".into(), subtitle: "XXXTENTACION".into(), art: Some("https://i.scdn.co/image/x".into()), explicit: true, link: None, idx: 0 });
         assert!(!h[1].explicit, "explicit defaults to false");
         assert_eq!((h[1].kind, h[1].art.as_deref()), (Kind::Album, None), "script URL refused as artwork");
         assert_eq!(h[2].kind, Kind::Other);
@@ -556,6 +629,66 @@ mod tests {
     fn parses_skippable_ads_and_picks() {
         assert_eq!(parse_page(r#"{"svc":"ytm","type":"adskip","data":{"skippable":true}}"#).map(|x| x.1), Some(PageMsg::AdSkippable(true)));
         assert!(parse_page(r#"{"svc":"ytm","type":"adskip","data":{}}"#).is_none());
+    }
+
+    #[test]
+    fn song_links_are_cut_to_the_track_and_checked() {
+        assert_eq!(song_link(Svc::Ytm, "watch?v=abcdefghijk&list=RDAMVM"), Some("watch?v=abcdefghijk".into()));
+        assert_eq!(song_link(Svc::Ytm, "https://music.youtube.com/watch?v=abcdefghijk"), Some("watch?v=abcdefghijk".into()));
+        assert_eq!(song_link(Svc::Spotify, "/track/4uLU6hMCjMI75M1A2tKUQC?si=x"), Some("/track/4uLU6hMCjMI75M1A2tKUQC".into()));
+        assert_eq!(song_link(Svc::Spotify, "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"), Some("/track/4uLU6hMCjMI75M1A2tKUQC".into()));
+        assert_eq!(song_link(Svc::Spotify, "/album/4uLU6hMCjMI75M1A2tKUQC"), None, "albums are not songs");
+        assert_eq!(song_link(Svc::Ytm, "browse/MPREb_x"), None);
+        assert_eq!(song_link(Svc::Ytm, "https://evil.example/watch?v=abcdefghijk"), None);
+        assert_eq!(song_link(Svc::Spotify, "watch?v=abcdefghijk"), None, "the other service's link");
+        assert_eq!(song_link(Svc::Ytm, "watch?v=a b"), None);
+    }
+
+    #[test]
+    fn hits_carry_song_links_and_pages_add_songs() {
+        let body = r#"{"svc":"ytm","type":"results","data":{"id":1,"items":[
+            {"kind":"song","title":"A","idx":0,"link":"watch?v=abcdefghijk&list=x"},
+            {"kind":"album","title":"B","idx":1,"link":"browse/MPREb_1"},
+            {"kind":"song","title":"C","idx":2}]}}"#;
+        let Some((_, PageMsg::Results { outcome: Ok(h), .. })) = parse_page(body) else { panic!() };
+        assert_eq!(h.iter().map(|h| h.link.as_deref()).collect::<Vec<_>>(), [Some("watch?v=abcdefghijk"), None, None]);
+        let p = |b: &str| parse_page(b).map(|x| x.1);
+        assert_eq!(
+            p(r#"{"svc":"spotify","type":"queueAdd","data":{"link":"/track/4uLU6hMCjMI75M1A2tKUQC","title":" Song ","artist":"Who","art":"https://i.scdn.co/a"}}"#),
+            Some(PageMsg::QueueAdd { link: "/track/4uLU6hMCjMI75M1A2tKUQC".into(), title: "Song".into(), artist: "Who".into(), art: Some("https://i.scdn.co/a".into()) })
+        );
+        assert!(p(r#"{"svc":"spotify","type":"queueAdd","data":{"link":"/playlist/4uLU6hMCjMI75M1A2tKUQC","title":"x"}}"#).is_none());
+        assert!(p(r#"{"svc":"spotify","type":"queueAdd","data":{"link":"/track/4uLU6hMCjMI75M1A2tKUQC","title":""}}"#).is_none());
+        assert!(p(r#"{"svc":"ytm","type":"queueAdd","data":{"title":"x"}}"#).is_none());
+    }
+
+    #[test]
+    fn parses_queue_and_sleep_commands() {
+        let f = parse_frame;
+        assert_eq!(f(r#"{"cmd":"queuePanel","open":true}"#), Some(FrameCmd::QueuePanel(true)));
+        assert_eq!(f(r#"{"cmd":"queueAdd","svc":"ytm","id":3,"idx":1}"#), Some(FrameCmd::QueueAdd { svc: Svc::Ytm, id: 3, idx: 1 }));
+        assert_eq!(f(r#"{"cmd":"queueAdd","id":3,"idx":1}"#), None);
+        assert_eq!(f(r#"{"cmd":"queueAddPlaying"}"#), Some(FrameCmd::QueueAddPlaying));
+        assert_eq!(f(r#"{"cmd":"queuePlay","id":7}"#), Some(FrameCmd::QueuePlay(7)));
+        assert_eq!(f(r#"{"cmd":"queueRemove","id":-1}"#), None);
+        assert_eq!(f(r#"{"cmd":"queueMove","id":7,"to":0}"#), Some(FrameCmd::QueueMove { id: 7, to: 0 }));
+        assert_eq!(f(r#"{"cmd":"queueShuffle"}"#), Some(FrameCmd::QueueShuffle));
+        assert_eq!(f(r#"{"cmd":"queueClear"}"#), Some(FrameCmd::QueueClear));
+        assert_eq!(f(r#"{"cmd":"sleep","mins":30}"#), Some(FrameCmd::Sleep(SleepSet::Mins(30))));
+        assert_eq!(f(r#"{"cmd":"sleep","mins":0}"#), Some(FrameCmd::Sleep(SleepSet::Off)));
+        assert_eq!(f(r#"{"cmd":"sleep","end":true}"#), Some(FrameCmd::Sleep(SleepSet::EndOfSong)));
+        assert_eq!(f(r#"{"cmd":"sleep","mins":100000}"#), None);
+        assert_eq!(f(r#"{"cmd":"sleep"}"#), None);
+    }
+
+    #[test]
+    fn parses_song_ends() {
+        let p = |b: &str| parse_page(b).map(|x| x.1);
+        assert_eq!(p(r#"{"svc":"spotify","type":"ended","data":{"held":true,"left":0.14}}"#), Some(PageMsg::Ended { held: true, left: Some(0.14), forced: false }));
+        assert_eq!(p(r#"{"svc":"ytm","type":"ended","data":{"held":false}}"#), Some(PageMsg::Ended { held: false, left: None, forced: false }));
+        assert_eq!(p(r#"{"svc":"ytm","type":"ended","data":{"held":true,"left":-3}}"#), Some(PageMsg::Ended { held: true, left: None, forced: false }), "a bad number is dropped");
+        assert_eq!(p(r#"{"svc":"spotify","type":"ended","data":{"held":true,"left":0.5,"forced":true}}"#), Some(PageMsg::Ended { held: true, left: Some(0.5), forced: true }));
+        assert!(p(r#"{"svc":"ytm","type":"ended","data":{}}"#).is_none());
         let items: Vec<String> = (0..30).map(|i| format!(r#"{{"kind":"album","title":"p{i}","subtitle":"s","art":"https://x/{i}","idx":{i}}}"#)).collect();
         let (_, m) = parse_page(&format!(r#"{{"svc":"spotify","type":"picks","data":{{"v":2,"items":[{},{{"title":"","idx":99}}]}}}}"#, items.join(","))).unwrap();
         let PageMsg::Picks { v, items } = m else { panic!("{m:?}") };

@@ -133,6 +133,12 @@
     }
     renderHearts(np);
     renderLikePick();
+    renderQueue();
+    renderSleep();
+    const qa = $('q-add');
+    qa.disabled = !(np && np.canQueue);
+    qa.title = qa.disabled ? 'Add the song playing to the queue (needs a song with its own link)' : 'Add "' + (np.title || '') + '" to the queue';
+    qa.setAttribute('aria-label', qa.disabled ? 'Add the song playing to the queue' : qa.title);
     posAt = performance.now();
     tick();
 
@@ -141,7 +147,7 @@
     $('settings-btn').classList.toggle('active', !!S.settingsOpen);
     setHomeOpen(!!S.homeOpen && !S.settingsOpen);
     // Behind the like list there is nothing to load: the page only stepped aside.
-    $('placeholder').hidden = !!panel || !!(S.likes && S.likes.finder);
+    $('placeholder').hidden = !!panel || !!(S.likes && S.likes.finder) || !!(S.queue && S.queue.open && !S.queue.beside);
     // The shown service's page could not load: the app hides it and this says so.
     const failed = !!(S[S.shown] && S[S.shown].failed);
     $('placeholder').classList.toggle('failed', failed);
@@ -476,7 +482,178 @@
     b.addEventListener('click', () => post({ cmd: 'pick', svc, id, idx: h.idx }));
     const li = make('li');
     li.appendChild(b);
+    if (h.canQueue) {
+      // Add to the queue: the + beside it, or Shift+Enter on the result.
+      const a = make('button', 'add');
+      a.type = 'button';
+      a.title = 'Add "' + h.title + '" to the queue';
+      a.setAttribute('aria-label', a.title);
+      a.appendChild(plusIcon());
+      const add = () => { post({ cmd: 'queueAdd', svc, id, idx: h.idx }); a.classList.add('done'); setTimeout(() => a.classList.remove('done'), 1200); };
+      a.addEventListener('click', add);
+      b.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); add(); } });
+      li.classList.add('can-add');
+      li.appendChild(a);
+    }
     return li;
+  }
+  function plusIcon() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '18'); svg.setAttribute('height', '18'); svg.setAttribute('aria-hidden', 'true');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M12 5v14M5 12h14'); p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2'); p.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(p);
+    return svg;
+  }
+
+  // ---- queue -------------------------------------------------------------------------------
+  // Songs from both services, played in order. The host owns the list; rows only send commands.
+  let qKey = '';
+  let qFocus = null; // the id to focus again after a redraw (keyboard moves)
+  let dragId = null;
+  function xIcon() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '16'); svg.setAttribute('height', '16'); svg.setAttribute('aria-hidden', 'true');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M7 7l10 10M17 7L7 17'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2'); p.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(p);
+    return svg;
+  }
+  function qRow(it, i, now) {
+    const li = make('li', 'q-row' + (now ? ' now' + (it.starting ? ' starting' : '') : ''));
+    li.dataset.svc = it.svc;
+    li.dataset.id = it.id;
+    const main = make('button', 'q-main');
+    main.type = 'button';
+    const txt = make('span', 'txt');
+    const sub = now && it.starting ? 'Starting on ' + label[it.svc] : [it.artist, label[it.svc]].filter(Boolean).join(' · ');
+    txt.append(make('span', 't', it.title), make('span', 's', sub));
+    main.append(pic(it.svc, it.art), txt);
+    li.appendChild(main);
+    if (now) {
+      main.tabIndex = -1;
+      main.setAttribute('aria-label', (it.starting ? 'Starting ' : 'Playing ') + '"' + it.title + '" on ' + label[it.svc]);
+      return li;
+    }
+    main.title = 'Play "' + it.title + '" now';
+    main.setAttribute('aria-label', (i + 1) + '. ' + it.title + (it.artist ? ', ' + it.artist : '') + ', ' + label[it.svc] + '. Enter plays it now; Alt and arrow keys move it.');
+    main.addEventListener('click', () => post({ cmd: 'queuePlay', id: it.id }));
+    main.addEventListener('keydown', (e) => {
+      if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+      e.preventDefault();
+      const to = i + (e.key === 'ArrowUp' ? -1 : 1);
+      if (to < 0 || to >= S.queue.items.length) return;
+      qFocus = it.id;
+      post({ cmd: 'queueMove', id: it.id, to });
+    });
+    const x = make('button', 'round sm q-x');
+    x.type = 'button';
+    x.title = 'Remove "' + it.title + '" from the queue';
+    x.setAttribute('aria-label', x.title);
+    x.appendChild(xIcon());
+    x.addEventListener('click', () => post({ cmd: 'queueRemove', id: it.id }));
+    li.appendChild(x);
+    // Drag to reorder.
+    li.draggable = true;
+    li.addEventListener('dragstart', (e) => { dragId = it.id; li.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(it.id)); });
+    li.addEventListener('dragend', () => { dragId = null; li.classList.remove('dragging'); document.querySelectorAll('.q-row.over').forEach((r) => r.classList.remove('over')); });
+    li.addEventListener('dragover', (e) => { if (dragId == null) return; e.preventDefault(); li.classList.add('over'); });
+    li.addEventListener('dragleave', () => li.classList.remove('over'));
+    li.addEventListener('drop', (e) => {
+      e.preventDefault();
+      li.classList.remove('over');
+      if (dragId != null && dragId !== it.id) post({ cmd: 'queueMove', id: dragId, to: i });
+    });
+    return li;
+  }
+  function renderQueue() {
+    const Q = S.queue || { items: [], open: false };
+    const n = Q.items.length;
+    const open = !!Q.open;
+    $('queue').hidden = !open;
+    document.body.classList.toggle('q-beside', open && !!Q.beside);
+    const qb = $('queue-btn');
+    qb.classList.toggle('on', open);
+    qb.setAttribute('aria-pressed', open ? 'true' : 'false');
+    qb.title = n ? 'Queue: ' + plural(n, 'song', 'songs') + ' waiting' : 'Queue';
+    qb.setAttribute('aria-label', qb.title);
+    const tag = $('queue-count');
+    tag.hidden = !n;
+    tag.textContent = n > 99 ? '99+' : String(n);
+    // In a narrow window the panel covers the page; the scrim behind it closes it.
+    if (!(S.likes && S.likes.finder)) $('scrim').hidden = !(open && !Q.beside);
+    if (!open) return;
+    $('q-count').textContent = n ? plural(n, 'song', 'songs') : '';
+    $('q-shuffle').disabled = n < 2;
+    $('q-clear').disabled = !n && !Q.note;
+    $('q-note').hidden = !Q.note;
+    $('q-note').textContent = Q.note || '';
+    $('q-now').hidden = !Q.now;
+    $('q-next').hidden = !n || !Q.now;
+    $('q-empty').hidden = !!n;
+    const key = JSON.stringify([Q.items, Q.now]);
+    if (key === qKey) return;
+    qKey = key;
+    $('q-now-row').replaceChildren(...(Q.now ? [qRow(Q.now, -1, true)] : []));
+    const list = $('q-list');
+    const hadFocus = list.contains(document.activeElement) ? Number(document.activeElement.closest('.q-row').dataset.id) : null;
+    list.replaceChildren(...Q.items.map((it, i) => qRow(it, i, false)));
+    const want = qFocus != null ? qFocus : hadFocus;
+    qFocus = null;
+    const row = want != null && list.querySelector('.q-row[data-id="' + want + '"] .q-main');
+    if (row) row.focus();
+  }
+
+  // ---- sleep timer -------------------------------------------------------------------------
+  let sleepEnd = 0;
+  let sleepPick = 0; // the minutes last picked here, to tick in the menu while that timer runs
+  function sleepTick() {
+    const sl = (S && S.sleep) || { mode: 'off' };
+    const b = $('sleep-btn');
+    const tag = $('sleep-left');
+    let t = 'Sleep timer';
+    if (sl.mode === 'timer') {
+      const left = Math.max(0, Math.round((sleepEnd - performance.now()) / 1000));
+      const m = Math.ceil(left / 60);
+      tag.textContent = m > 1 ? m + ' min' : left + ' s';
+      t = 'Sleep timer: pauses in ' + (m > 1 ? m + ' minutes' : left + ' seconds');
+    } else if (sl.mode === 'end') {
+      tag.textContent = 'Song end';
+      t = 'Sleep timer: pauses at the end of this song';
+    }
+    tag.hidden = sl.mode === 'off';
+    b.classList.toggle('on', sl.mode !== 'off');
+    b.title = t;
+    b.setAttribute('aria-label', t);
+  }
+  function renderSleep() {
+    const sl = S.sleep || { mode: 'off' };
+    sleepEnd = sl.mode === 'timer' ? performance.now() + (sl.left || 0) * 1000 : 0;
+    sleepTick();
+    document.querySelectorAll('#sleep-menu button').forEach((m) => {
+      const mins = Number(m.dataset.mins);
+      const on = m.dataset.end ? sl.mode === 'end' : mins === 0 ? sl.mode === 'off' : sl.mode === 'timer' && mins === sleepPick;
+      m.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+  }
+  setInterval(() => { if (S && S.sleep && S.sleep.mode === 'timer') sleepTick(); }, 1000);
+  const sleepMenu = $('sleep-menu');
+  function openSleepMenu() {
+    const r = $('sleep-btn').getBoundingClientRect();
+    sleepMenu.hidden = false;
+    sleepMenu.style.left = Math.max(8, Math.min(window.innerWidth - sleepMenu.offsetWidth - 8, r.right - sleepMenu.offsetWidth)) + 'px';
+    sleepMenu.style.top = Math.max(8, r.top - sleepMenu.offsetHeight - 8) + 'px';
+    $('sleep-btn').setAttribute('aria-expanded', 'true');
+    const first = sleepMenu.querySelector('button[aria-checked="true"]') || sleepMenu.querySelector('button');
+    first.focus();
+  }
+  function closeSleepMenu(refocus) {
+    if (sleepMenu.hidden) return;
+    sleepMenu.hidden = true;
+    $('sleep-btn').setAttribute('aria-expanded', 'false');
+    if (refocus) $('sleep-btn').focus();
   }
 
   function renderSearch() {
@@ -746,7 +923,34 @@
   window.addEventListener('blur', hideCopy);
   document.querySelectorAll('.heart').forEach((b) => b.addEventListener('click', () => post({ cmd: 'like', svc: b.dataset.svc })));
   $('lp-close').addEventListener('click', closeLikePick);
-  $('scrim').addEventListener('pointerdown', closeLikePick);
+  $('scrim').addEventListener('pointerdown', () => {
+    if (S && S.likes && S.likes.finder) closeLikePick(); else post({ cmd: 'queuePanel', open: false });
+  });
+  $('queue-btn').addEventListener('click', () => post({ cmd: 'queuePanel', open: !(S && S.queue && S.queue.open) }));
+  $('q-close').addEventListener('click', () => post({ cmd: 'queuePanel', open: false }));
+  $('q-shuffle').addEventListener('click', () => post({ cmd: 'queueShuffle' }));
+  $('q-clear').addEventListener('click', () => post({ cmd: 'queueClear' }));
+  $('q-add').addEventListener('click', () => {
+    post({ cmd: 'queueAddPlaying' });
+    const b = $('q-add');
+    b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
+  });
+  $('sleep-btn').addEventListener('click', () => { if (sleepMenu.hidden) openSleepMenu(); else closeSleepMenu(true); });
+  sleepMenu.querySelectorAll('button').forEach((m) => m.addEventListener('click', () => {
+    if (!m.dataset.end) sleepPick = Number(m.dataset.mins);
+    post(m.dataset.end ? { cmd: 'sleep', end: true } : { cmd: 'sleep', mins: Number(m.dataset.mins) });
+    closeSleepMenu(true);
+  }));
+  sleepMenu.addEventListener('keydown', (e) => {
+    const items = Array.from(sleepMenu.querySelectorAll('button'));
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSleepMenu(true); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+    else if (e.key === 'Tab') closeSleepMenu(false);
+  });
+  document.addEventListener('pointerdown', (e) => { if (!sleepMenu.contains(e.target) && !$('sleep-btn').contains(e.target)) closeSleepMenu(false); }, true);
+  window.addEventListener('blur', () => closeSleepMenu(false));
   $('lp-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const f = S && S.likes && S.likes.finder;
@@ -755,6 +959,13 @@
   window.addEventListener('resize', () => { if (!$('like-pick').hidden) placeLikePick(); });
   document.addEventListener('keydown', (e) => {
     if (!$('like-pick').hidden && likePickKeys(e)) return;
+    // Escape inside the queue panel closes it.
+    if (e.key === 'Escape' && S && S.queue && S.queue.open && $('queue').contains(document.activeElement)) {
+      e.preventDefault();
+      post({ cmd: 'queuePanel', open: false });
+      $('queue-btn').focus();
+      return;
+    }
     if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
       e.preventDefault();
       if (S && S.homeOpen) { $('q').focus(); $('q').select(); } else post({ cmd: 'homePanel', open: true });

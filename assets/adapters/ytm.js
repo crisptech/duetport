@@ -78,10 +78,17 @@
       }
       return likeIn(it.row);
     },
-    // A watch address starts playing by itself.
+    // The site's own in-page navigation to the song (seen 2026-12-18: playing 0.24-0.51 s later,
+    // no reload). If the address does not follow, the watch address is loaded instead (1.5 s,
+    // reloads the page); it starts playing by itself.
     play(link) {
-      if (!/^watch\?v=[A-Za-z0-9_-]{6,40}$/.test(link)) return;
-      location.assign(new URL(link, location.origin + '/').href);
+      const m = /^watch\?v=([A-Za-z0-9_-]{6,40})$/.exec(link);
+      if (!m) return;
+      const load = () => location.assign(new URL(link, location.origin + '/').href);
+      const app = document.querySelector('ytmusic-app');
+      if (!app) { load(); return; }
+      app.dispatchEvent(new CustomEvent('yt-navigate', { bubbles: true, composed: true, detail: { endpoint: { watchEndpoint: { videoId: m[1] } } } }));
+      setTimeout(() => { if (new URLSearchParams(location.search).get('v') !== m[1]) load(); }, 1500);
     },
     // Home's shelves: quick picks rows and carousel cards, in the page's order.
     picks() {
@@ -143,6 +150,20 @@
         if (msg && /no results/i.test(msg.innerText || '')) return { state: 'empty', items: [] };
       }
       return { state: 'ready', items };
+    },
+    // A song or video row of a search, album or playlist page, for Duetport's own add button.
+    rowAt(el) {
+      const row = el && el.closest && el.closest('ytmusic-responsive-list-item-renderer');
+      if (!row) return null;
+      const a = Array.from(row.querySelectorAll('a[href]')).find((x) => /^watch\?v=/.test(x.getAttribute('href') || ''));
+      const title = t((row.querySelector('.title') || {}).innerText);
+      if (!a || !title) return null;
+      const sub = Array.from(row.querySelectorAll('.secondary-flex-columns yt-formatted-string')).map((c) => t(c.innerText)).filter(Boolean).join(' • ');
+      const it = item(row, title, sub);
+      if (it.kind !== 'song' && it.kind !== 'video') return null;
+      // Album pages draw no artwork per row; the album's own cover is in the page header's data.
+      const head = !it.art && Array.from(document.querySelectorAll('ytmusic-responsive-header-renderer')).find((h) => h.getBoundingClientRect().height);
+      return { row, link: a.getAttribute('href'), title, artist: it.subtitle.split(' · ')[0] || '', art: it.art || (head ? artOf(head) : null) };
     },
     // The site's own link: songs and videos start playing, the rest open their page.
     open(it) {

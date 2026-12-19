@@ -192,11 +192,22 @@
   // to /search/<q>, results in data-testid shelves. The query "nothing" finds nothing.
   let page = 'home';
   let searches = 0;
-  const playTitle = (title) => {
+  // Search results' own ids and titles, so a result started by its link (the queue) plays
+  // under its own title and id, as on the real sites.
+  const known = Object.create(null);
+  const playTitle = (title, id) => {
     if (inAd) return;
     i = 0; audio.src = tracks[0].src;
-    setMeta({ title, artist: 'Search result (' + svc + ')', album: '', art: tracks[0].art, id: 'fixturesearch' });
+    setMeta({ title, artist: 'Search result (' + svc + ')', album: '', art: tracks[0].art, id: id || 'fixturesearch' });
     audio.play();
+  };
+  // Any id plays, as on the real sites; one this page has not listed gets a stand-in title.
+  // "fxbroken..." ids never start, for the queue's failed-start path.
+  // Song ids for one query's results: "fx" + the query's letters and digits + the row.
+  const idsFor = (q, ...rows) => rows.map((r) => 'fx' + q.replace(/[^A-Za-z0-9]/g, '').slice(0, 24) + r);
+  const playLink = (id) => {
+    if (/^fxbroken/.test(id)) return;
+    if (tracks.some((x) => x.id === id)) playId(id); else playTitle(known[id] || 'Song ' + id, id);
   };
   const playId = (id) => {
     const k = tracks.findIndex((x) => x.id === id);
@@ -220,12 +231,14 @@
       sp.appendChild(el('ytmusic-message-renderer', {}, 'No results found'));
     } else {
       const card = el('ytmusic-card-shelf-renderer', {}, null, [el('div', { class: 'main-card-container' }, null, [
-        el('a', { href: 'watch?v=fxtop', 'data-title': q + ' top song' }, null, [art(1)]),
+        el('a', { href: 'watch?v=' + idsFor(q, 'top')[0], 'data-title': q + ' top song' }, null, [art(1)]),
         el('yt-formatted-string', { class: 'title' }, q + ' top song'),
         el('div', { class: 'subtitle' }, 'Song • Test tones • 0:30'),
       ]), ytmLike(q + ' top song')]);
       sp.appendChild(card);
-      const rows = [['song one', 'Song • Test tones | 10 plays', 'watch?v=fx1', 2], ['video', 'Video • Test tones • 5 views', 'watch?v=fx2', 3],
+      const [top, one, vid] = idsFor(q, 'top', 'one', 'vid');
+      known[top] = q + ' top song'; known[one] = q + ' song one'; known[vid] = q + ' video';
+      const rows = [['song one', 'Song • Test tones | 10 plays', 'watch?v=' + one, 2], ['video', 'Video • Test tones • 5 views', 'watch?v=' + vid, 3],
         ['album', 'Album • Test tones • 2026', 'browse/MPREfx', 1], ['artist', 'Artist • 3 listeners', 'channel/UCfx', 2]];
       for (const [name, sub, href, n] of rows) {
         sp.appendChild(el('ytmusic-responsive-list-item-renderer', {}, null, [
@@ -244,7 +257,9 @@
   const renderSpotifyRows = (q) => {
     results.replaceChildren();
     const grid = el('div', { role: 'grid' });
-    const rows = [['top song', '/track/fxtop', 'Song', 1], ['song one', '/track/fx0', 'Song', 2], ['song two', '/track/fx1', 'Song', 3], ['album', '/album/fx', 'Album', 3]];
+    const [top, one, two] = idsFor(q, 'top', 'one', 'two');
+    known[top] = q + ' top song'; known[one] = q + ' song one'; known[two] = q + ' song two';
+    const rows = [['top song', '/track/' + top, 'Song', 1], ['song one', '/track/' + one, 'Song', 2], ['song two', '/track/' + two, 'Song', 3], ['album', '/album/fx', 'Album', 3]];
     const add = ([name, href, kind, n]) => {
       const row = grid.appendChild(el('div', { role: 'row' }, null, [
         el('div', { 'data-testid': 'entity-image' }, null, [art(n)]),
@@ -270,14 +285,16 @@
     if (q !== 'nothing' && !/^classic/.test(q)) { renderSpotifyRows(q); return; }
     results.replaceChildren();
     if (q === 'nothing') { results.appendChild(el('h1', {}, 'No results found for "' + q + '"')); return; }
+    const [topId, one, two] = idsFor(q, 'top', 'one', 'two');
+    known[topId] = q + ' top song'; known[one] = q + ' song one'; known[two] = q + ' song two';
     const top = el('div', { 'data-testid': 'top-result-card' }, null, [
       art(1), el('div', { 'data-encore-id': 'text' }, q + ' top song'),
-      el('a', { href: '/track/fxtop' }, 'open'), el('a', { href: '/artist/fx' }, 'Test tones'),
+      el('a', { href: '/track/' + topId }, 'open'), el('a', { href: '/artist/fx' }, 'Test tones'),
       el('button', { 'data-testid': 'play-button', 'data-title': q + ' top song' }, 'Play'),
     ]);
     const tracks2 = el('div', { 'data-testid': 'search-tracks-result' }, null, ['song one', 'song two'].map((name, k) => el('div', { 'data-testid': 'tracklist-row' }, null, [
       el('button', { 'aria-label': 'Play ' + q + ' ' + name, 'data-title': q + ' ' + name }, '>'),
-      art(k + 2), el('a', { href: '/track/fx' + k }, q + ' ' + name), el('a', { href: '/artist/fx' }, 'Test tones'),
+      art(k + 2), el('a', { href: '/track/' + [one, two][k] }, q + ' ' + name), el('a', { href: '/artist/fx' }, 'Test tones'),
     ])));
     const albums = el('section', { 'data-testid': 'albums-search-entity-shelf' }, null, [el('div', { 'data-encore-id': 'card' }, null, [
       art(3), el('a', { href: '/album/fx' }, null, [el('span', { 'data-encore-id': 'cardTitle' }, q + ' album')]),
@@ -325,6 +342,16 @@
   };
 
   if (svc === 'ytm') {
+    // YouTube Music's app element takes the site's own in-page navigation (seen 2026-12-18):
+    // a yt-navigate event to a watch endpoint moves the address and plays it, no reload.
+    const app = document.body.appendChild(el('ytmusic-app'));
+    app.addEventListener('yt-navigate', (e) => {
+      const w = e.detail && e.detail.endpoint && e.detail.endpoint.watchEndpoint;
+      if (!w || !w.videoId) return;
+      history.pushState({}, '', '/watch?v=' + w.videoId);
+      setPage('watch');
+      playLink(w.videoId);
+    });
     const box = el('ytmusic-search-box', {}, null, [el('input', { placeholder: 'Search (stand-in)' })]);
     box.addEventListener('keypress', (e) => {
       if (e.key !== 'Enter') return;
@@ -354,7 +381,7 @@
   // The sites' own links and play buttons: songs play, anything else "opens its page" in place.
   results.addEventListener('click', (e) => {
     const tb = e.target.closest('button[data-track]');
-    if (tb) { playId(tb.getAttribute('data-track')); return; }
+    if (tb) { playLink(tb.getAttribute('data-track')); return; }
     const b = e.target.closest('button[data-title]');
     if (b) { playTitle(b.getAttribute('data-title')); return; }
     const a = e.target.closest('a[href]');
@@ -373,6 +400,10 @@
   window.__fixture = Object.freeze({ ad, state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches, skipped, liked: Array.from(liked), dialogs }) });
   // A watch address plays that track at once, like the real site; the home address shows home.
   const watching = location.pathname === '/watch' && tracks.findIndex((x) => x.id === new URLSearchParams(location.search).get('v'));
-  if (watching !== false && watching >= 0) { load(watching, true); setPage('watch'); } else load(0, false);
+  if (watching !== false && watching >= 0) { load(watching, true); setPage('watch'); } else {
+    load(0, false);
+    const v = location.pathname === '/watch' && new URLSearchParams(location.search).get('v');
+    if (v) { setPage('watch'); playLink(v); }
+  }
   if (location.pathname === '/') renderHome();
 })();

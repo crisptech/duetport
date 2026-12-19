@@ -41,6 +41,7 @@
         b.setAttribute('aria-label', b.title);
       });
     }
+    $('q-add').hidden = !(np && np.canQueue);
     posAt = performance.now();
     tick();
   }
@@ -53,6 +54,11 @@
   setInterval(() => { if (S && S.nowPlaying && S.nowPlaying.playing) tick(); }, 500);
 
   document.querySelectorAll('.heart').forEach((b) => b.addEventListener('click', () => post({ cmd: 'like', svc: b.dataset.svc })));
+  $('q-add').addEventListener('click', () => {
+    post({ cmd: 'queueAddPlaying' });
+    const b = $('q-add');
+    b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
+  });
   $('play').addEventListener('click', () => post({ cmd: 'toggle' }));
   $('skip-ad').addEventListener('click', () => post({ cmd: 'skipAd' }));
   $('next').addEventListener('click', () => post({ cmd: 'next' }));

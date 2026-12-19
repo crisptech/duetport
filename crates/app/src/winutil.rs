@@ -11,7 +11,7 @@ use windows::{
         UI::{
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                FindWindowW, GWL_EXSTYLE, GetWindowLongPtrW, IsWindowVisible, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+                FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
                 SetForegroundWindow, ShowWindow, WS_EX_TOPMOST,
             },
         },
@@ -38,6 +38,15 @@ pub fn is_topmost(h: isize) -> bool {
 
 pub fn is_visible(h: isize) -> bool {
     unsafe { IsWindowVisible(hwnd(h)).as_bool() }
+}
+
+pub fn is_minimized(h: isize) -> bool {
+    unsafe { IsIconic(hwnd(h)).as_bool() }
+}
+
+/// The window (or one of its child views) has the keyboard focus: it is the one in front.
+pub fn is_foreground(h: isize) -> bool {
+    unsafe { GetForegroundWindow() == hwnd(h) }
 }
 
 /// The work area (screen minus task bar) of the monitor a window is on, in physical pixels.

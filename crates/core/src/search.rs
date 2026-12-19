@@ -110,6 +110,8 @@ pub struct Hit {
     pub art: Option<String>,
     /// The service marks it explicit (its "E" badge).
     pub explicit: bool,
+    /// A song's own link (`watch?v=..`, `/track/..`), for the queue; checked by `protocol`.
+    pub link: Option<String>,
     pub idx: u32,
 }
 
@@ -339,7 +341,7 @@ impl Search {
             let items: Vec<Value> = s
                 .hits
                 .iter()
-                .map(|h| json!({ "kind": h.kind.key(), "label": h.kind.label(), "title": h.title, "subtitle": h.subtitle, "art": h.art, "explicit": h.explicit, "idx": h.idx }))
+                .map(|h| json!({ "kind": h.kind.key(), "label": h.kind.label(), "title": h.title, "subtitle": h.subtitle, "art": h.art, "explicit": h.explicit, "canQueue": h.link.is_some(), "idx": h.idx }))
                 .collect();
             let (status, error) = match &s.status {
                 Status::Idle => ("idle", None),
@@ -363,7 +365,7 @@ mod tests {
     use super::*;
 
     fn hit(i: u32) -> Hit {
-        Hit { kind: Kind::Song, title: format!("Song {i}"), subtitle: String::new(), art: None, explicit: false, idx: i }
+        Hit { kind: Kind::Song, title: format!("Song {i}"), subtitle: String::new(), art: None, explicit: false, link: None, idx: i }
     }
 
     fn id_for(d: &[Dispatch], svc: Svc) -> u32 {

@@ -12,7 +12,7 @@ use crate::{
 };
 use duetport_core::{
     Svc,
-    layout::main_layout,
+    layout::{main_layout, with_queue},
     likes::{self, Status as LikeStatus},
     protocol::FrameCmd,
     search::{Hit, Kind, Status},
@@ -216,6 +216,56 @@ fn probe_until(view: &wry::WebView, a: &App, c: &Ctx, ms: u64, key: &str, js: &s
     }
     ok_if(got == want, || format!("{got} want {want}"))
 }
+
+/// Songs waiting in the queue, in order, with their service.
+fn queued(a: &App) -> Vec<(Svc, String)> {
+    a.queue.items().iter().map(|i| (i.svc, i.title.clone())).collect()
+}
+
+fn queue_now(a: &App) -> Option<String> {
+    a.queue.now().map(|n| n.item.title.clone())
+}
+
+/// Adds the `k`-th settled search result of a service to the queue, as its + button does.
+fn queue_hit(a: &mut App, t: Ev, svc: Svc, k: usize) {
+    let id = a.search.hits_id(svc);
+    if let Some(h) = hits(a, svc).get(k) {
+        a.handle(FrameCmd::QueueAdd { svc, id, idx: h.idx }, false, t);
+    }
+}
+
+/// Moves a stand-in page's song to 2.5 s before its end.
+fn near_end(a: &App, s: Svc) {
+    let _ = a.view(s).evaluate_script("(function(){var a=document.querySelector('#player audio');a.currentTime=Math.max(0,a.duration-2.5)})()");
+}
+
+fn playing(a: &App, s: Svc) -> bool {
+    a.player.get(s).playing
+}
+
+/// Who plays what, and the queue, for failure messages.
+fn both(a: &App) -> String {
+    format!(
+        "ytm {} {:?} / spotify {} {:?}; queue now {:?}, waiting {:?}",
+        playing(a, Svc::Ytm),
+        title(a, Svc::Ytm),
+        playing(a, Svc::Spotify),
+        title(a, Svc::Spotify),
+        queue_now(a),
+        queued(a)
+    )
+}
+
+/// Add-to-queue buttons in the frame's results: [YouTube Music, Spotify].
+const ADD_PROBE: &str = "[document.querySelectorAll('.col[data-svc=ytm] .add').length, document.querySelectorAll('.col[data-svc=spotify] .add').length]";
+/// The queue panel: shown, beside the page, rows.
+const QPANEL_PROBE: &str = "[!document.getElementById('queue').hidden, document.body.classList.contains('q-beside'), document.querySelectorAll('#q-list .q-row').length]";
+/// Hovers the first song row of a service page and presses Duetport's own button on it, as a
+/// person does. Returns the row's title, or why not.
+const INPAGE_PROBE: &str = "(function(){var r=document.querySelector('ytmusic-responsive-list-item-renderer .title a[href^=\"watch\"], main [role=row] a[href^=\"/track/\"]');if(!r)return 'no row';\
+r.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,composed:true}));\
+var h=Array.prototype.find.call(document.documentElement.children,function(e){return e.style.getPropertyValue('z-index')==='2147483647'});\
+if(!h||h.style.getPropertyValue('display')!=='block')return 'no button';h.dispatchEvent(new MouseEvent('click',{bubbles:true,composed:true}));return r.textContent.trim()})()";
 
 fn steps() -> Vec<Step> {
     vec![
@@ -1076,6 +1126,251 @@ fn steps() -> Vec<Step> {
                 let (disk, _) = duetport_core::history::History::load(&a.history_path);
                 ok_if(a.history.is_empty() && disk.is_empty() && a.history_path.exists(), || format!("memory={} disk={}", a.history.len(), disk.len()))
             },
+        },
+        // ---- the mixed queue ------------------------------------------------------------------
+        Step {
+            name: "queue: song results carry an add button, other results none",
+            timeout_ms: 10_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::HomePanel(true), false, t);
+                a.handle(FrameCmd::Search("queue".into()), false, t);
+                eval_into(&a.frame, a, "add", ADD_PROBE);
+            },
+            check: |a, c, ms| {
+                ok_if(hits(a, Svc::Ytm).len() == 5 && hits(a, Svc::Spotify).len() == 4, || sides(a))?;
+                probe_until(&a.frame, a, c, ms, "add", ADD_PROBE, "[3,3]")
+            },
+        },
+        Step {
+            name: "adding songs from both services queues them in order, saved to disk",
+            timeout_ms: 3_000,
+            action: |a, t, _| {
+                queue_hit(a, t, Svc::Ytm, 0);
+                queue_hit(a, t, Svc::Spotify, 1);
+                queue_hit(a, t, Svc::Ytm, 1);
+            },
+            check: |a, _, _| {
+                let want = vec![(Svc::Ytm, "queue top song".to_string()), (Svc::Spotify, "queue song one".into()), (Svc::Ytm, "queue song one".into())];
+                ok_if(queued(a) == want, || format!("{:?}", queued(a)))?;
+                let (disk, _) = duetport_core::queue::Queue::load(&a.queue_path);
+                ok_if(disk.items() == a.queue.items(), || format!("disk has {} songs", disk.items().len()))
+            },
+        },
+        Step {
+            name: "the queue panel opens beside Spotify's page; the page gives up its width",
+            timeout_ms: 3_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::Show(Svc::Spotify), false, t);
+                a.handle(FrameCmd::QueuePanel(true), false, t);
+                eval_into(&a.frame, a, "qpanel", QPANEL_PROBE);
+            },
+            check: |a, c, ms| {
+                let size = a.window.inner_size();
+                let scale = a.window.scale_factor();
+                let want = views::rect(with_queue(main_layout(size.width, size.height, scale), scale).content);
+                let got = a.view(Svc::Spotify).bounds().ok();
+                ok_if(a.queue.open && a.queue_beside() && visible(a) == [Some(false), Some(true)], || format!("open={} beside={} {:?}", a.queue.open, a.queue_beside(), visible(a)))?;
+                ok_if(got.as_ref().is_some_and(|g| g.position == want.position && g.size == want.size), || format!("{got:?} want {want:?}"))?;
+                probe_until(&a.frame, a, c, ms, "qpanel", QPANEL_PROBE, "[true,true,3]")
+            },
+        },
+        Step {
+            name: "in a narrow window the panel covers the page instead, and the page is hidden",
+            timeout_ms: 4_000,
+            action: |a, _, _| {
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(820.0, 700.0));
+                eval_into(&a.frame, a, "qpanel", QPANEL_PROBE);
+            },
+            check: |a, c, ms| {
+                ok_if(!a.queue_beside() && visible(a) == [Some(false), Some(false)], || format!("beside={} {:?}", a.queue_beside(), visible(a)))?;
+                probe_until(&a.frame, a, c, ms, "qpanel", QPANEL_PROBE, "[true,false,3]")
+            },
+        },
+        Step {
+            name: "playing a queued song from the panel starts it in its service; the window stays on Spotify",
+            timeout_ms: 8_000,
+            action: |a, t, _| {
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0));
+                if let Some(id) = a.queue.items().first().map(|i| i.id) {
+                    a.handle(FrameCmd::QueuePlay(id), false, t);
+                }
+            },
+            check: |a, _, _| {
+                let ok = playing(a, Svc::Ytm) && title(a, Svc::Ytm) == "queue top song" && !playing(a, Svc::Spotify) && queue_now(a).as_deref() == Some("queue top song");
+                ok_if(ok && queued(a).len() == 2 && a.player.shown == Svc::Spotify, || format!("{} shown={:?}", both(a), a.player.shown))
+            },
+        },
+        Step {
+            name: "hand-off: YouTube Music is held before its end and Spotify's queued song plays",
+            timeout_ms: 8_000,
+            action: |a, _, _| near_end(a, Svc::Ytm),
+            check: |a, _, _| {
+                // Held: YouTube Music still shows the queued song (it did not roll on to its own next).
+                let ok = playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "queue song one" && !playing(a, Svc::Ytm) && title(a, Svc::Ytm) == "queue top song";
+                ok_if(ok && a.player.shown == Svc::Spotify, || format!("{} shown={:?}", both(a), a.player.shown))
+            },
+        },
+        Step {
+            name: "hand-off back: Spotify is held before its end and YouTube Music's queued song plays",
+            timeout_ms: 8_000,
+            action: |a, _, _| near_end(a, Svc::Spotify),
+            check: |a, _, _| {
+                let ok = playing(a, Svc::Ytm) && title(a, Svc::Ytm) == "queue song one" && !playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "queue song one";
+                ok_if(ok && queued(a).is_empty(), || both(a))
+            },
+        },
+        Step {
+            name: "the queue ran out: the service carries on with its own next song",
+            timeout_ms: 8_000,
+            action: |a, _, _| near_end(a, Svc::Ytm),
+            check: |a, _, _| ok_if(playing(a, Svc::Ytm) && title(a, Svc::Ytm) == "Fixture Two" && !a.queue.wants_hold(), || both(a)),
+        },
+        Step {
+            name: "Next goes to the queued song while one waits",
+            timeout_ms: 8_000,
+            action: |a, t, _| {
+                queue_hit(a, t, Svc::Spotify, 2);
+                a.handle(FrameCmd::Next(None), false, t);
+            },
+            check: |a, _, _| ok_if(playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "queue song two" && !playing(a, Svc::Ytm) && queued(a).is_empty(), || both(a)),
+        },
+        Step {
+            name: "a song started by hand plays at once; the queued song waits",
+            timeout_ms: 8_000,
+            action: |a, t, _| {
+                queue_hit(a, t, Svc::Ytm, 0);
+                a.handle(FrameCmd::Replay { svc: Svc::Spotify, link: "/track/fixture02".into() }, false, t);
+            },
+            check: |a, _, _| ok_if(playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "Fixture Two" && queued(a) == [(Svc::Ytm, "queue top song".to_string())], || both(a)),
+        },
+        Step {
+            name: "when that song ends, the queue goes on",
+            timeout_ms: 8_000,
+            action: |a, _, _| near_end(a, Svc::Spotify),
+            check: |a, _, _| ok_if(playing(a, Svc::Ytm) && title(a, Svc::Ytm) == "queue top song" && !playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "Fixture Two", || both(a)),
+        },
+        Step {
+            name: "an ad at a song's end plays in full; the queued song starts after it",
+            timeout_ms: 15_000,
+            action: |a, t, c| {
+                queue_hit(a, t, Svc::Spotify, 1);
+                near_end(a, Svc::Ytm);
+                fixture_ad(a, Svc::Ytm, 3);
+                c.stash.insert("t0", a.now_ms().to_string());
+            },
+            check: |a, c, _| {
+                let t0: u64 = c.stash.get("t0").and_then(|s| s.parse().ok()).unwrap_or(u64::MAX);
+                let after = a.queue_started_ms.map(|s| s.saturating_sub(t0));
+                ok_if(playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "queue song one", || both(a))?;
+                ok_if(after.is_some_and(|ms| ms >= 3_000), || format!("queued song asked for {after:?} ms after the 3 s ad began"))
+            },
+        },
+        Step {
+            name: "sleep timer \"end of this song\": pauses at the song's end and starts nothing",
+            timeout_ms: 8_000,
+            action: |a, t, _| {
+                queue_hit(a, t, Svc::Ytm, 1);
+                a.handle(FrameCmd::Sleep(duetport_core::sleep::SleepSet::EndOfSong), false, t);
+                near_end(a, Svc::Spotify);
+            },
+            check: |a, _, _| {
+                let ok = !playing(a, Svc::Spotify) && !playing(a, Svc::Ytm) && title(a, Svc::Spotify) == "queue song one";
+                ok_if(ok && queued(a) == [(Svc::Ytm, "queue song one".to_string())] && a.sleep == duetport_core::sleep::Sleep::Off, || format!("{} sleep={:?}", both(a), a.sleep))
+            },
+        },
+        Step {
+            name: "the queue starts from the panel again",
+            timeout_ms: 8_000,
+            action: |a, t, _| {
+                if let Some(id) = a.queue.items().first().map(|i| i.id) {
+                    a.handle(FrameCmd::QueuePlay(id), false, t);
+                }
+            },
+            check: |a, _, _| ok_if(playing(a, Svc::Ytm) && title(a, Svc::Ytm) == "queue song one", || both(a)),
+        },
+        Step {
+            name: "the timed sleep timer pauses playback when it is due",
+            timeout_ms: 5_000,
+            action: |a, _, _| a.sleep = duetport_core::sleep::Sleep::At(a.now_ms() + 1_500),
+            check: |a, _, ms| ok_if(ms >= 1_500 && !playing(a, Svc::Ytm) && a.sleep == duetport_core::sleep::Sleep::Off, || format!("{} sleep={:?}", both(a), a.sleep)),
+        },
+        Step {
+            name: "service pages list songs for the in-page button",
+            timeout_ms: 10_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::HomePanel(true), false, t);
+                a.handle(FrameCmd::Search("inpage".into()), false, t);
+            },
+            check: |a, _, _| ok_if(hits(a, Svc::Ytm).len() == 5 && hits(a, Svc::Spotify).len() == 4, || sides(a)),
+        },
+        Step {
+            name: "Duetport's button on a song row inside each service page adds that song",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                c.stash.insert("n", a.queue.items().len().to_string());
+                eval_into(a.view(Svc::Ytm), a, "inYtm", INPAGE_PROBE);
+                eval_into(a.view(Svc::Spotify), a, "inSpo", INPAGE_PROBE);
+            },
+            check: |a, c, _| {
+                let (y, s) = (c.scripts.get("inYtm").cloned().unwrap_or_default(), c.scripts.get("inSpo").cloned().unwrap_or_default());
+                ok_if(y == "\"inpage song one\"" && s == "\"inpage top song\"", || format!("ytm={y} spotify={s}"))?;
+                let n: usize = c.stash.get("n").and_then(|s| s.parse().ok()).unwrap_or(0);
+                let added = queued(a).into_iter().skip(n).collect::<Vec<_>>();
+                let want = [(Svc::Ytm, "inpage song one".to_string()), (Svc::Spotify, "inpage top song".to_string())];
+                ok_if(added.len() == 2 && want.iter().all(|w| added.contains(w)), || format!("added {added:?}"))
+            },
+        },
+        Step {
+            name: "Clear empties the queue, on disk too; the panel closes",
+            timeout_ms: 3_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::QueueClear, false, t);
+                a.handle(FrameCmd::QueuePanel(false), false, t);
+                a.handle(FrameCmd::HomePanel(false), false, t);
+            },
+            check: |a, _, _| {
+                let (disk, _) = duetport_core::queue::Queue::load(&a.queue_path);
+                ok_if(a.queue.items().is_empty() && disk.items().is_empty() && !a.queue.open && !a.queue.wants_hold(), || format!("memory={} disk={} open={}", a.queue.items().len(), disk.items().len(), a.queue.open))
+            },
+        },
+        // ---- song pop-ups -----------------------------------------------------------------------
+        Step {
+            name: "song pop-ups on: none while the mini player is open",
+            timeout_ms: 6_000,
+            action: |a, t, c| {
+                a.set_setting("songPopup", true);
+                a.open_mini(t);
+                c.stash.insert("asked", a.toaster.asked().to_string());
+                a.page_cmd(Svc::Ytm, "next", None);
+            },
+            check: |a, c, ms| {
+                let before = c.stash.get("asked").cloned().unwrap_or_default();
+                ok_if(playing(a, Svc::Ytm) && a.toaster.asked().to_string() == before, || format!("{} asked {before} -> {}", both(a), a.toaster.asked()))?;
+                ok_if(ms >= 3_500, || "still watching".into())
+            },
+        },
+        Step {
+            name: "with Duetport in the tray, the next song gets one pop-up",
+            timeout_ms: 8_000,
+            action: |a, _, c| {
+                a.close_mini();
+                a.hide_to_tray();
+                c.stash.insert("asked", a.toaster.asked().to_string());
+                a.page_cmd(Svc::Ytm, "next", None);
+            },
+            check: |a, c, ms| {
+                let before: u64 = c.stash.get("asked").and_then(|s| s.parse().ok()).unwrap_or(u64::MAX);
+                ok_if(a.toaster.asked() == before.saturating_add(1) && ms >= 3_500, || format!("asked {before} -> {} after {ms} ms", a.toaster.asked()))
+            },
+        },
+        Step {
+            name: "song pop-ups off again; the window is back",
+            timeout_ms: 3_000,
+            action: |a, _, _| {
+                a.show_main();
+                a.set_setting("songPopup", false);
+            },
+            check: |a, _, _| ok_if(winutil::is_visible(a.window.hwnd()) && !a.settings.song_popup, || "not back".into()),
         },
         Step {
             name: "a service page that cannot be reached says so (not \"Loading\") and its view is hidden",
