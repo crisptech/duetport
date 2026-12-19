@@ -14,6 +14,7 @@ use duetport_core::{
     Svc,
     layout::{main_layout, with_queue},
     likes::{self, Status as LikeStatus},
+    lyrics::Status as LyStatus,
     protocol::FrameCmd,
     search::{Hit, Kind, Status},
     settings::Settings,
@@ -191,6 +192,20 @@ const FIXTURE_LIKES_PROBE: &str = "[window.__fixture.state().liked, window.__fix
 
 /// How often a track page's Play button was pressed in the stand-in Spotify.
 const PRESSES_PROBE: &str = "window.__fixture.state().presses";
+
+/// The stand-in site's own lyrics: open, and how often pressed.
+const LY_SITE_PROBE: &str = "[window.__fixture.lyrics().open, window.__fixture.lyrics().presses]";
+/// The lyrics panel: shown, queue shown, song, lines, lines that are buttons, timed, credit.
+const LY_PROBE: &str = "(function(){var g=function(i){return document.getElementById(i)},b=g('ly-lines');return [!g('lyrics').hidden&&!g('ly-scroll').hidden,!g('queue').hidden,g('ly-for').textContent.split(' \u{b7} ')[0],b.children.length,b.querySelectorAll('button').length,b.classList.contains('timed'),g('ly-credit').textContent]})()";
+const LY_LAST_PROBE: &str = "[document.getElementById('ly-for').textContent.split(' \u{b7} ')[0], document.getElementById('ly-lines').lastElementChild.textContent]";
+/// Lines shown, the message, its button shown.
+const LY_MSG_PROBE: &str = "(function(){var g=function(i){return document.getElementById(i)};return [!g('ly-scroll').hidden,g('ly-msg').hidden?'':g('ly-text').textContent,!g('ly-open').hidden]})()";
+/// Every 50 ms for 5 s: the lit line against the dock's own clock (lines start at 1, 3, 5 .. s).
+/// Within 150 ms of a line's start either line is right.
+const LY_LAG_START: &str = "(function(){var o=window.__lyLag={changes:0,wrong:0},last=-2,dp=window.dp,st=null,at=0;window.dp=Object.freeze(Object.assign({},dp,{update:function(s){st=s.nowPlaying;at=performance.now();return dp.update(s)}}));var t0=performance.now();var h=setInterval(function(){if(performance.now()-t0>5000){clearInterval(h);window.dp=dp;return}if(!st||st.position==null)return;var p=st.position+(st.playing?(performance.now()-at)/1000:0);var k=Array.prototype.indexOf.call(document.getElementById('ly-lines').children,document.querySelector('#ly-lines .now'));if(k!==last){if(last>=0)o.changes++;last=k}var w=function(x){return x<1?0:Math.min(11,Math.floor((x-1)/2)+1)};if(k!==w(p-0.15)&&k!==w(p+0.15))o.wrong++},50);return 1})()";
+const LY_SCROLL_PROBE: &str = "(function(){var f=document.getElementById('ly-follow'),r=[!f.hidden];document.getElementById('ly-scroll').dispatchEvent(new WheelEvent('wheel',{deltaY:40}));r.push(!f.hidden);f.click();r.push(!f.hidden);return r})()";
+/// Every 30 ms: do words on show belong to the song named above them?
+const LY_STALE_START: &str = "(function(){var o=window.__lyStale={looks:0,wrong:0};clearInterval(window.__lyStaleT);window.__lyStaleT=setInterval(function(){var g=function(i){return document.getElementById(i)};if(g('lyrics').hidden)return;o.looks++;if(!g('ly-scroll').hidden&&g('ly-lines').lastElementChild.textContent!=='This was '+g('ly-for').textContent.split(' \u{b7} ')[0])o.wrong++},30)})()";
 
 /// The stand-in liked `want` and never opened its dialog.
 fn fixture_liked(c: &Ctx, key: &str, want: &str) -> bool {
@@ -1247,6 +1262,14 @@ fn steps() -> Vec<Step> {
             check: |a, _, _| ok_if(playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "Fixture Two" && queued(a) == [(Svc::Ytm, "queue top song".to_string())], || both(a)),
         },
         Step {
+            name: "two Spotify songs started in quick succession: its page still goes back to where it was",
+            timeout_ms: 6_000,
+            action: |_, _, c| {
+                c.scripts.remove("where");
+            },
+            check: |a, c, ms| probe_until(a.view(Svc::Spotify), a, c, ms, "where", "location.pathname.indexOf('/track/') < 0 && location.search.indexOf('autoplay_ok') < 0", "true"),
+        },
+        Step {
             name: "when that song ends, the queue goes on",
             timeout_ms: 8_000,
             action: |a, _, _| near_end(a, Svc::Spotify),
@@ -1404,6 +1427,280 @@ fn steps() -> Vec<Step> {
                 let (disk, _) = duetport_core::queue::Queue::load(&a.queue_path);
                 ok_if(a.queue.items().is_empty() && disk.items().is_empty() && !a.queue.open && !a.queue.wants_hold(), || format!("memory={} disk={} open={}", a.queue.items().len(), disk.items().len(), a.queue.open))
             },
+        },
+        // ---- lyrics -------------------------------------------------------------------------------
+        Step {
+            name: "lyrics: closed, no page's lyrics were ever opened",
+            timeout_ms: 6_000,
+            action: |a, t, c| {
+                a.handle(FrameCmd::QueueClear, false, t);
+                a.handle(FrameCmd::HomePanel(false), false, t);
+                a.handle(FrameCmd::Show(Svc::Spotify), false, t);
+                a.handle(FrameCmd::Replay { svc: Svc::Spotify, link: "/track/fixture01".into() }, false, t);
+                for k in ["lySite", "lySiteY"] {
+                    c.scripts.remove(k);
+                }
+            },
+            check: |a, c, ms| {
+                ok_if(playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "Fixture One", || both(a))?;
+                probe_until(a.view(Svc::Spotify), a, c, ms, "lySite", LY_SITE_PROBE, "[false,0]")?;
+                probe_until(a.view(Svc::Ytm), a, c, ms, "lySiteY", LY_SITE_PROBE, "[false,0]")
+            },
+        },
+        Step {
+            name: "the lyrics panel opens beside the page and takes the queue's place; Spotify's timed lines show",
+            timeout_ms: 5_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::QueuePanel(true), false, t);
+                a.handle(FrameCmd::LyricsPanel(true), false, t);
+            },
+            check: |a, c, ms| {
+                let size = a.window.inner_size();
+                let scale = a.window.scale_factor();
+                let want = views::rect(with_queue(main_layout(size.width, size.height, scale), scale).content);
+                let got = a.view(Svc::Spotify).bounds().map(|b| format!("{b:?}")).unwrap_or_default();
+                ok_if(a.lyrics.open && !a.queue.open && got == format!("{want:?}"), || format!("lyrics={} queue={} {got}", a.lyrics.open, a.queue.open))?;
+                ok_if(a.lyrics.status() == LyStatus::Ready && a.lyrics.counts() == (12, true), || format!("{:?} {:?}", a.lyrics.status(), a.lyrics.counts()))?;
+                // Shown: 11 lines and a gap, lines are buttons (they jump), credit under them.
+                probe_until(&a.frame, a, c, ms, "ly", LY_PROBE, "[true,false,\"Fixture One\",12,11,true,\"Stand-in lyrics, written for Duetport\"]")
+            },
+        },
+        Step {
+            name: "the line being sung is lit, in time with the song",
+            timeout_ms: 9_000,
+            action: |a, _, c| {
+                c.scripts.remove("lyLag");
+                eval_into(&a.frame, a, "lyLagGo", LY_LAG_START);
+                a.push_state();
+            },
+            check: |a, c, ms| {
+                // The worst distance between the lit line and where the song is, over 5 s.
+                ok_if(ms >= 6_500, || "measuring".into())?;
+                let got = c.scripts.get("lyLag").cloned().unwrap_or_default();
+                if got.is_empty() || ms % 1000 < 200 {
+                    eval_into(&a.frame, a, "lyLag", "window.__lyLag ? [window.__lyLag.changes >= 2, window.__lyLag.wrong] : 'none'");
+                }
+                ok_if(got == "[true,0]", || format!("[2 or more changes, looks more than 150 ms off] = {got}"))
+            },
+        },
+        Step {
+            name: "clicking a line moves the song there",
+            timeout_ms: 4_000,
+            action: |a, _, _| {
+                let _ = a.frame.evaluate_script("document.querySelectorAll('#ly-lines button')[9].click()");
+            },
+            check: |a, _, _| {
+                // Line 10 starts at 19 s.
+                let pos = a.player.position_now(Svc::Spotify, a.now_ms()).unwrap_or(0.0);
+                ok_if(playing(a, Svc::Spotify) && (19.0..22.0).contains(&pos), || format!("at {pos:.1} s"))
+            },
+        },
+        Step {
+            name: "scrolling by hand stops the following; Follow brings it back",
+            timeout_ms: 4_000,
+            action: |a, _, _| eval_into(&a.frame, a, "lyScroll", LY_SCROLL_PROBE),
+            check: |_, c, _| {
+                let got = c.scripts.get("lyScroll").cloned().unwrap_or_default();
+                ok_if(got == "[false,true,false]", || format!("Follow shown before, after a wheel, after the click = {got}"))
+            },
+        },
+        Step {
+            name: "the next song's lyrics come with the next song",
+            timeout_ms: 5_000,
+            action: |a, _, _| a.page_cmd(Svc::Spotify, "next", None),
+            check: |a, c, ms| {
+                ok_if(title(a, Svc::Spotify) == "Fixture Two" && a.lyrics.status() == LyStatus::Ready, || format!("{} {:?}", both(a), a.lyrics.status()))?;
+                probe_until(&a.frame, a, c, ms, "lyLast", LY_LAST_PROBE, "[\"Fixture Two\",\"This was Fixture Two\"]")
+            },
+        },
+        Step {
+            name: "a line clicked with the page's own lyrics closed moves there too",
+            timeout_ms: 6_000,
+            action: |a, _, _| {
+                let _ = a.view(Svc::Spotify).evaluate_script("if(window.__fixture.lyrics().open)document.querySelector('[data-testid=lyrics-button]').click()");
+                let _ = a.frame.evaluate_script("document.querySelectorAll('#ly-lines button')[7].click()");
+            },
+            check: |a, _, ms| {
+                // Line 8 starts at 15 s.
+                let pos = a.player.position_now(Svc::Spotify, a.now_ms()).unwrap_or(0.0);
+                ok_if(ms >= 2_500 && playing(a, Svc::Spotify) && (17.0..21.0).contains(&pos), || format!("at {pos:.1} s"))
+            },
+        },
+        Step {
+            name: "a song without lyrics says so",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("lyMsg");
+                a.page_cmd(Svc::Spotify, "next", None);
+            },
+            check: |a, c, ms| {
+                ok_if(title(a, Svc::Spotify) == "Fixture Three" && a.lyrics.status() == LyStatus::None, || format!("{} {:?}", both(a), a.lyrics.status()))?;
+                probe_until(&a.frame, a, c, ms, "lyMsg", LY_MSG_PROBE, "[false,\"Spotify has no lyrics for this song.\",false]")
+            },
+        },
+        Step {
+            name: "signed out of Spotify: the panel says to sign in",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("lyMsg");
+                let _ = a.view(Svc::Spotify).evaluate_script("window.__fixture.signOut(true)");
+                a.page_cmd(Svc::Spotify, "next", None);
+            },
+            check: |a, c, ms| {
+                ok_if(a.lyrics.status() == LyStatus::SignIn, || format!("{:?}", a.lyrics.status()))?;
+                probe_until(&a.frame, a, c, ms, "lyMsg", LY_MSG_PROBE, "[false,\"Spotify shows lyrics only when you are signed in.\",true]")
+            },
+        },
+        Step {
+            name: "hand-off: YouTube Music's plain lyrics show, with no made-up timing, and Spotify's close",
+            timeout_ms: 9_000,
+            action: |a, t, c| {
+                let _ = a.view(Svc::Spotify).evaluate_script("window.__fixture.signOut(false)");
+                c.scripts.remove("ly");
+                c.scripts.remove("lySite");
+                a.handle(FrameCmd::Replay { svc: Svc::Ytm, link: "watch?v=fixture01".into() }, false, t);
+            },
+            check: |a, c, ms| {
+                ok_if(title(a, Svc::Ytm) == "Fixture One" && a.lyrics.status() == LyStatus::Ready && a.lyrics.counts() == (11, false), || format!("{} {:?} {:?}", both(a), a.lyrics.status(), a.lyrics.counts()))?;
+                probe_until(&a.frame, a, c, ms, "ly", LY_PROBE, "[true,false,\"Fixture One\",11,0,false,\"Stand-in lyrics, written for Duetport\"]")?;
+                probe_until(a.view(Svc::Spotify), a, c, ms, "lySite", "window.__fixture.lyrics().open", "false")
+            },
+        },
+        Step {
+            name: "a YouTube Music song without lyrics never shows the last song's words",
+            timeout_ms: 9_000,
+            action: |a, t, c| {
+                // Every look at the panel while the song changes: words may show only under their own song.
+                let _ = a.frame.evaluate_script(LY_STALE_START);
+                c.scripts.remove("lyStale");
+                a.handle(FrameCmd::Replay { svc: Svc::Ytm, link: "watch?v=fixture03".into() }, false, t);
+            },
+            check: |a, c, ms| {
+                ok_if(title(a, Svc::Ytm) == "Fixture Three" && a.lyrics.status() == LyStatus::None && ms >= 4_000, || format!("{} {:?}", both(a), a.lyrics.status()))?;
+                probe_until(&a.frame, a, c, ms, "lyStale", "[window.__lyStale.looks > 10, window.__lyStale.wrong]", "[true,0]")
+            },
+        },
+        Step {
+            name: "Spotify takes over with the panel open; YouTube Music's own lyrics hold an older song's words",
+            timeout_ms: 12_000,
+            action: |a, t, c| {
+                a.handle(FrameCmd::Replay { svc: Svc::Spotify, link: "/track/fixture01".into() }, false, t);
+                c.scripts.remove("lyWords");
+                c.scripts.remove("lyAgain");
+            },
+            check: |a, c, ms| {
+                ok_if(ms > 1_500 && playing(a, Svc::Spotify) && a.lyrics.status() == LyStatus::Ready, || both(a))?;
+                // Pressing the site's Lyrics button at the wrong moment starts its song over.
+                probe_until(a.view(Svc::Spotify), a, c, ms, "lyAgain", "window.__fixture.lyrics().restarts", "0")?;
+                // Left open in the page by hand, some time after Duetport closed them there. The
+                // song there has no lyrics, so the words are an older song's.
+                ok_if(ms > 7_500, || "waiting".into())?;
+                const OPEN: &str = "(function(){if(!window.__fixture.lyrics().open){window.__fixture.leftOpen('An older song')}return document.querySelector('ytmusic-description-shelf-renderer .description').textContent.indexOf('This was An older song')>=0})()";
+                probe_until(a.view(Svc::Ytm), a, c, ms, "lyWords", OPEN, "true")
+            },
+        },
+        Step {
+            name: "a song opened by hand in Spotify's page: its lyrics show, and it is not started over",
+            timeout_ms: 9_000,
+            action: |a, _, c| {
+                c.scripts.remove("lyAgain");
+                c.scripts.remove("lySite");
+                let _ = a.view(Svc::Spotify).evaluate_script("history.pushState({},'','/track/fixture02');dispatchEvent(new PopStateEvent('popstate',{state:{}}))");
+            },
+            check: |a, c, ms| {
+                ok_if(title(a, Svc::Spotify) == "Fixture Two" && a.lyrics.status() == LyStatus::Ready && ms > 3_500, || format!("{} {:?}", both(a), a.lyrics.status()))?;
+                probe_until(a.view(Svc::Spotify), a, c, ms, "lySite", "[window.__fixture.lyrics().open, location.pathname]", "[true,\"/track/fixture02\"]")?;
+                probe_until(a.view(Svc::Spotify), a, c, ms, "lyAgain", "window.__fixture.lyrics().restarts", "0")
+            },
+        },
+        Step {
+            name: "the older song's words are not taken for the next one's",
+            timeout_ms: 9_000,
+            action: |a, t, c| {
+                c.scripts.remove("lyStale");
+                c.scripts.remove("lyLast");
+                a.handle(FrameCmd::Replay { svc: Svc::Ytm, link: "watch?v=fixture01".into() }, false, t);
+            },
+            check: |a, c, ms| {
+                ok_if(title(a, Svc::Ytm) == "Fixture One" && a.lyrics.status() == LyStatus::Ready, || format!("{} {:?}", both(a), a.lyrics.status()))?;
+                probe_until(&a.frame, a, c, ms, "lyLast", LY_LAST_PROBE, "[\"Fixture One\",\"This was Fixture One\"]")?;
+                probe_until(&a.frame, a, c, ms, "lyStale", "[window.__lyStale.looks > 10, window.__lyStale.wrong]", "[true,0]")
+            },
+        },
+        Step {
+            name: "the song after it shows its own lyrics",
+            timeout_ms: 6_000,
+            action: |a, t, c| {
+                // Lyrics opened in the page by hand are not Duetport's to close: closed by hand here.
+                let _ = a.view(Svc::Ytm).evaluate_script("document.querySelector('tp-yt-paper-tab').click()");
+                c.scripts.remove("lyLast");
+                c.scripts.remove("lyStale");
+                a.handle(FrameCmd::Replay { svc: Svc::Ytm, link: "watch?v=fixture02".into() }, false, t);
+            },
+            check: |a, c, ms| {
+                ok_if(title(a, Svc::Ytm) == "Fixture Two" && a.lyrics.status() == LyStatus::Ready, || format!("{} {:?}", both(a), a.lyrics.status()))?;
+                probe_until(&a.frame, a, c, ms, "lyLast", LY_LAST_PROBE, "[\"Fixture Two\",\"This was Fixture Two\"]")?;
+                probe_until(&a.frame, a, c, ms, "lyStale", "[window.__lyStale.looks > 10, window.__lyStale.wrong]", "[true,0]")
+            },
+        },
+        Step {
+            name: "during an ad the panel says so; the lyrics come back after it",
+            timeout_ms: 9_000,
+            action: |a, _, c| {
+                c.scripts.remove("lyMsg");
+                c.scripts.remove("lyLast");
+                fixture_ad(a, Svc::Ytm, 4);
+            },
+            check: |a, c, ms| {
+                let saw = c.scripts.get("lyMsg").is_some_and(|m| m.contains("An ad is playing"));
+                if a.lyrics.status() == LyStatus::Ad && !saw {
+                    eval_into(&a.frame, a, "lyMsg", LY_MSG_PROBE);
+                }
+                ok_if(saw && a.lyrics.status() == LyStatus::Ready, || format!("ad message seen: {saw}, {:?}", a.lyrics.status()))?;
+                probe_until(&a.frame, a, c, ms, "lyLast", LY_LAST_PROBE, "[\"Fixture Two\",\"This was Fixture Two\"]")
+            },
+        },
+        Step {
+            name: "in a narrow window the lyrics cover the page",
+            timeout_ms: 4_000,
+            action: |a, _, _| a.window.set_inner_size(tao::dpi::LogicalSize::new(800.0, 640.0)),
+            check: |a, _, _| ok_if(!a.queue_beside() && visible(a) == [Some(false), Some(false)], || format!("beside={} {:?}", a.queue_beside(), visible(a))),
+        },
+        Step {
+            name: "opening the queue closes the lyrics, the words are forgotten, and the page's own lyrics close again",
+            timeout_ms: 5_000,
+            action: |a, t, c| {
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0));
+                c.scripts.remove("lySiteY");
+                c.scripts.remove("ly");
+                a.handle(FrameCmd::QueuePanel(true), false, t);
+            },
+            check: |a, c, ms| {
+                ok_if(a.queue.open && !a.lyrics.open && a.lyrics.counts().0 == 0, || format!("queue={} lyrics={} {:?}", a.queue.open, a.lyrics.open, a.lyrics.counts()))?;
+                probe_until(a.view(Svc::Ytm), a, c, ms, "lySiteY", "window.__fixture.lyrics().open", "false")?;
+                probe_until(&a.frame, a, c, ms, "ly", "[document.getElementById('lyrics').hidden, document.getElementById('queue').hidden]", "[true,false]")
+            },
+        },
+        Step {
+            name: "the lyrics open again",
+            timeout_ms: 5_000,
+            action: |a, t, _| a.handle(FrameCmd::LyricsPanel(true), false, t),
+            check: |a, _, _| ok_if(a.lyrics.status() == LyStatus::Ready, || format!("{} {:?}", both(a), a.lyrics.status())),
+        },
+        Step {
+            name: "a song without any starts",
+            timeout_ms: 6_000,
+            action: |a, _, _| a.page_cmd(Svc::Ytm, "next", None),
+            check: |a, _, _| ok_if(title(a, Svc::Ytm) == "Fixture Three" && a.lyrics.status() == LyStatus::None, || format!("{} {:?}", both(a), a.lyrics.status())),
+        },
+        Step {
+            name: "closing the lyrics closes the page's own, also when the song has none",
+            timeout_ms: 6_000,
+            action: |a, t, c| {
+                c.scripts.remove("lySiteY");
+                a.handle(FrameCmd::LyricsPanel(false), false, t);
+            },
+            check: |a, c, ms| probe_until(a.view(Svc::Ytm), a, c, ms, "lySiteY", "window.__fixture.lyrics().open", "false"),
         },
         // ---- song pop-ups -----------------------------------------------------------------------
         Step {

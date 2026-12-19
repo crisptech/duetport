@@ -12,6 +12,7 @@ use duetport_core::{
     history::History,
     layout::{main_layout, queue_beside, with_queue},
     likes::{self, Likes},
+    lyrics::{Lyrics, Status as LyricsStatus},
     popup::Popup,
     protocol::{self, FrameCmd, PageMsg},
     queue::{self, NewItem, Queue},
@@ -96,6 +97,8 @@ pub struct App {
     /// The mixed queue and its file.
     pub queue: Queue,
     pub queue_path: PathBuf,
+    /// The lyrics panel. It shares the queue panel's place: one of the two is open at a time.
+    pub lyrics: Lyrics,
     /// The hold last sent to each page (`None`: not sent to its current document yet).
     pub hold_sent: [Option<bool>; 2],
     pub sleep: Sleep,
@@ -132,22 +135,41 @@ impl App {
         let size = self.window.inner_size();
         let scale = self.window.scale_factor();
         let mut l = main_layout(size.width, size.height, scale);
-        if self.queue.open && queue_beside(size.width, scale) {
+        if self.side_open() && queue_beside(size.width, scale) {
             l = with_queue(l, scale);
         }
         let _ = self.frame.set_bounds(views::rect(l.frame));
         for v in &self.views {
             let _ = v.set_bounds(views::rect(l.content));
         }
-        // A resize can move the queue panel from beside the page to over it, or back.
-        if self.queue.open {
+        // A resize can move the side panel from beside the page to over it, or back.
+        if self.side_open() {
             self.apply_visibility();
         } else {
             self.notify_moved();
         }
     }
 
-    /// The queue panel sits beside the service page (else, in a narrow window, it covers it).
+    /// The side panel is open: the queue or the lyrics.
+    fn side_open(&self) -> bool {
+        self.queue.open || self.lyrics.open
+    }
+
+    /// Opens or closes the queue or the lyrics; opening one closes the other.
+    fn set_side(&mut self, queue: bool, lyrics: bool) {
+        self.queue.open = queue;
+        self.lyrics.open = lyrics;
+        if self.side_open() {
+            self.close_likes();
+        }
+        self.sync_lyrics();
+        self.layout();
+        self.apply_visibility();
+        self.push_state();
+        self.push_lyrics();
+    }
+
+    /// The side panel sits beside the service page (else, in a narrow window, it covers it).
     pub fn queue_beside(&self) -> bool {
         queue_beside(self.window.inner_size().width, self.window.scale_factor())
     }
@@ -161,7 +183,7 @@ impl App {
     /// the chosen service shows. A service page is its own window on top of the frame, so it
     /// steps aside while the like list is open.
     fn panel_open(&self) -> bool {
-        self.settings_open || self.search.open || self.likes.finder.is_some() || (self.queue.open && !self.queue_beside())
+        self.settings_open || self.search.open || self.likes.finder.is_some() || (self.side_open() && !self.queue_beside())
     }
 
     fn apply_visibility(&self) {
@@ -241,6 +263,7 @@ impl App {
         let mut q = self.queue.to_json();
         q["beside"] = json!(self.queue_beside());
         o.insert("queue".into(), q);
+        o.insert("lyrics".into(), json!({ "open": self.lyrics.open, "beside": self.queue_beside() }));
         o.insert("sleep".into(), self.sleep.to_json(self.now_ms()));
         if let Some(n) = o.get_mut("nowPlaying").and_then(Value::as_object_mut) {
             let np = self.player.now_playing(self.now_ms());
@@ -318,6 +341,31 @@ impl App {
     pub fn push_search(&self) {
         if self.frame_ready {
             let _ = self.frame.evaluate_script(&format!("window.dp && window.dp.search({})", self.search.to_json()));
+        }
+    }
+
+    /// Sends the lyrics on show to the frame (only when they changed; the state carries none).
+    pub fn push_lyrics(&self) {
+        if self.frame_ready {
+            let _ = self.frame.evaluate_script(&format!("window.dp && window.dp.lyrics({})", self.lyrics.to_json()));
+        }
+    }
+
+    /// Asks the playing service's page for its lyrics while the panel is open, and stops asking
+    /// when it closes or the other service plays. The words themselves are never logged.
+    fn sync_lyrics(&mut self) {
+        let (tell, changed) = self.lyrics.sync(&self.player, self.now_ms());
+        for (svc, on) in tell {
+            self.page_cmd(svc, "lyrics", Some(json!({ "on": on })));
+        }
+        if let Some(svc) = self.lyrics.waiting() {
+            self.page_cmd(svc, "lyricsPoll", None);
+        }
+        if changed {
+            if self.lyrics.status() == LyricsStatus::Failed {
+                log("lyrics: the page did not answer in time");
+            }
+            self.push_lyrics();
         }
     }
 
@@ -417,6 +465,7 @@ impl App {
         let fx = self.queue.tick(&self.player, self.now_ms());
         self.apply_queue(fx);
         self.sync_hold();
+        self.sync_lyrics();
         self.check_sleep();
         self.check_popup();
         // While a search runs, ask the pages for their results. Asking from here keeps working
@@ -881,6 +930,16 @@ impl App {
                 return self.on_ended(svc);
             }
             PageMsg::QueueAdd { link, title, artist, art } => return self.queue_add(NewItem { svc, link, title, artist, art }, "its page"),
+            PageMsg::Lyrics { title, artist, found } => {
+                // The song may have changed since the last tick.
+                self.sync_lyrics();
+                if self.lyrics.page(svc, &title, &artist, found) {
+                    let (n, timed) = self.lyrics.counts();
+                    log(format!("lyrics: {} says {} ({n} lines{})", svc.key(), self.lyrics.status().key(), if timed { ", timed" } else { "" }));
+                    self.push_lyrics();
+                }
+                return;
+            }
             PageMsg::UserPause => return self.queue.user_paused(svc),
             PageMsg::SearchKey => {
                 self.show_main();
@@ -910,6 +969,7 @@ impl App {
             log(format!("{} page ready {} at {} ms", svc.key(), redact(source), self.now_ms()));
             // A new document: it needs the hold again.
             self.hold_sent[svc.idx()] = None;
+            self.lyrics.page_reset(svc);
             if !self.ready_logged[svc.idx()] {
                 self.ready_logged[svc.idx()] = true;
                 log(format!("startup: {} first ready at {} ms", svc.key(), self.now_ms()));
@@ -955,6 +1015,7 @@ impl App {
                         log(format!("startup: frame ready at {} ms", self.now_ms()));
                     }
                     self.push_home();
+                    self.push_lyrics();
                 }
                 self.push_state();
             }
@@ -1062,14 +1123,12 @@ impl App {
                     let _ = m.window.drag_window();
                 }
             }
-            FrameCmd::QueuePanel(open) => {
-                self.queue.open = open;
-                if open {
-                    self.close_likes();
+            FrameCmd::QueuePanel(open) => self.set_side(open, self.lyrics.open && !open),
+            FrameCmd::LyricsPanel(open) => self.set_side(self.queue.open && !open, open),
+            FrameCmd::LyricJump { v, i } => {
+                if let Some((svc, i)) = self.lyrics.jump(v, i) {
+                    self.page_cmd(svc, "lyricJump", Some(json!({ "i": i })));
                 }
-                self.layout();
-                self.apply_visibility();
-                self.push_state();
             }
             FrameCmd::QueueAdd { svc, id, idx } => {
                 let Some(hit) = self.search.hit(svc, id, idx) else {

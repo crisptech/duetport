@@ -12,8 +12,8 @@
   const kindOf = (href) => { const m = ENTITY.exec(href || ''); return m ? KIND[m[1]] : 'other'; };
   const linkOf = (el) => Array.from(el.querySelectorAll('a[href]')).find((a) => ENTITY.test(a.getAttribute('href') || '')) || null;
   const imgOf = (el) => { const i = el.querySelector('img'); return i && /^https?:/.test(i.src) ? i.src : null; };
-  const go = (path) => {
-    history.pushState({}, '', path);
+  const go = (path, instead) => {
+    if (instead) history.replaceState({}, '', path); else history.pushState({}, '', path);
     dispatchEvent(new PopStateEvent('popstate', { state: {} }));
   };
   // Shelves on the search page, in the order shown, and how many of each to keep.
@@ -78,6 +78,8 @@
   let playSeq = 0;
   let wentAt = 0;
   let dropped = 0;
+  let away = 0; // the start whose track page is still up (it goes back when the song plays)
+  let awayAt = '';
   // Nothing plays this long after a start: the page was not ready for it (seen when Spotify was
   // still loading). Asked for once more, later than the queue's own retry (6 s).
   const AGAIN_MS = 9000;
@@ -91,7 +93,12 @@
     const was = playing();
     const me = ++playSeq;
     const t0 = Date.now();
-    if (moved) { go(link); wentAt = t0; }
+    // Started on top of a start that has not stepped back yet: take its place, so that one step
+    // back still lands where the page was.
+    const upon = !!away && location.pathname === awayAt;
+    if (moved) { go(link, upon); wentAt = t0; }
+    const leaves = moved || upon;
+    if (leaves) { away = me; awayAt = link; }
     clearInterval(playTimer);
     // The site may still be starting it from a moment ago.
     let starts = !moved && t0 - wentAt < SELF_START_MS;
@@ -108,12 +115,17 @@
             b.click();
           }
           asked = true;
-          if (moved) setTimeout(() => { if (playSeq === me && location.pathname === link) history.back(); }, 1500);
+          // Back to where the page was, sooner when the song is already playing.
+          if (leaves) setTimeout(() => {
+            if (playSeq === me && location.pathname === link) history.back();
+            setTimeout(() => { if (away === me) away = 0; }, 150);
+          }, on ? 600 : 1500);
         }
       }
       if (asked && (on || dropped === me)) { clearInterval(playTimer); return; }
       if (waited < AGAIN_MS) return;
       clearInterval(playTimer);
+      if (!asked && away === me) away = 0;
       // Not when the user has been busy in the page since.
       if (again && dropped !== me && !(self.touchedAt && self.touchedAt() > t0)) open(link, false);
     }, 250);
@@ -137,6 +149,63 @@
         if (m) return '/' + m[1] + '/' + m[2];
       }
       return barTrack();
+    },
+    // The player bar's Lyrics button opens them in the side panel, with no change of address (seen
+    // 2026-12-19, signed in only). It is off for a song without lyrics. Each line's start time is in
+    // the data the page draws it from.
+    lyrics: {
+      button() { return document.querySelector('[data-testid="lyrics-button"]'); },
+      // The now-playing view's own short preview of the lyrics is not the list.
+      rows() { return Array.from(document.querySelectorAll('[data-testid="lyrics-line"]')).filter((r) => !r.closest('[data-testid="lyrics-npv-section"]')); },
+      state() {
+        if (self.signedIn() === false) return 'signin';
+        const b = this.button();
+        if (!b) return null;
+        if (b.disabled) return 'off';
+        return this.isOpen() ? 'open' : 'closed';
+      },
+      isOpen() { const b = this.button(); return !!b && b.getAttribute('aria-pressed') === 'true'; },
+      // On a track page Spotify started by itself (?autoplay_ok=1), a press on its Lyrics button
+      // starts the song over, opening or closing them (seen 2026-12-19). After a start from
+      // Duetport, wait for the step back; on a page the user opened, take the mark off first.
+      busy() { return !!away; },
+      press() {
+        const marked = new URLSearchParams(location.search).has('autoplay_ok');
+        if (!marked) { this.button().click(); return; }
+        history.replaceState(history.state, '', location.pathname);
+        dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+        setTimeout(() => {
+          const b = this.button();
+          if (b && !b.disabled && !away && !new URLSearchParams(location.search).has('autoplay_ok')) b.click();
+        }, 300);
+      },
+      startOf(row) {
+        const key = Object.keys(row).find((k) => k.startsWith('__reactFiber$'));
+        for (let f = key && row[key], n = 0; f && n < 4; f = f.return, n++) {
+          const s = f.memoizedProps && f.memoizedProps.start;
+          if (Number.isFinite(s)) return s / 1000;
+        }
+        return null;
+      },
+      read() {
+        const rows = this.rows();
+        let box = rows[0];
+        while (box && !box.contains(rows[rows.length - 1])) box = box.parentElement;
+        // The credit is the one part of the list that is not a line.
+        const rest = box && rows.length > 1 ? Array.from(box.children).filter((c) => !c.matches('[data-testid="lyrics-line"]') && !c.querySelector('[data-testid="lyrics-line"]')) : [];
+        return { lines: rows.map((r) => ({ text: t(r.textContent), start: this.startOf(r) })), credit: rest.map((c) => t(c.textContent)).find(Boolean) || '' };
+      },
+      // By the player's own position slider (ms; its steps of 5 s set aside for a moment): it needs
+      // neither the list open nor a press on the page.
+      jump(secs) {
+        const bar = document.querySelector('[data-testid="playback-progressbar"] input[type="range"]');
+        if (!bar) return;
+        const step = bar.step;
+        bar.step = '1';
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(bar, String(Math.round(secs * 1000)));
+        for (const e of ['input', 'change']) bar.dispatchEvent(new Event(e, { bubbles: true }));
+        bar.step = step;
+      },
     },
     likeNow() {
       return likeIn(document.querySelector(WIDGET));

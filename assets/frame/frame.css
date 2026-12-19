@@ -575,11 +575,45 @@ body.q-beside #home, body.q-beside #settings, body.q-beside #placeholder { right
 .q-empty b { color: var(--text); font-weight: 600; }
 .q-hint { margin: 0; color: var(--faint); font-size: 11.5px; }
 
+/* ---- the lyrics panel: in the queue's place ---- */
+.lyrics { padding-right: 8px; }
+.ly-title { flex: 1; min-width: 0; }
+.ly-title h2 { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+.ly-title p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ly-scroll { margin-left: -8px; margin-right: 0; padding: 6px 8px 24px 8px; outline: none; }
+.ly-lines { margin-left: -8px; font-family: var(--display); font-size: 17px; line-height: 1.4; font-weight: 600; }
+.ly-lines p, .ly-lines button { display: block; width: 100%; margin: 0; padding: 5px 8px; border-radius: 8px; text-align: left; overflow-wrap: anywhere; }
+.ly-lines .gap { height: 18px; padding: 0; }
+/* Lines that follow the song: the one being sung in full white, the rest quieter. */
+.ly-lines.timed > * { color: var(--faint); transition: color 0.2s; }
+.ly-lines.timed > .now { color: var(--text); }
+.ly-lines button:hover { color: var(--text); background: var(--card-hi); }
+.ly-lines button:focus-visible { outline-offset: -2px; }
+.ly-credit { margin: 18px 8px 0 0; color: var(--faint); font-size: 12px; }
+.ly-credit:empty { display: none; }
+.ly-msg { position: absolute; inset: 64px 16px 10px; display: grid; align-content: center; justify-items: center; gap: 12px; text-align: center; color: var(--muted); pointer-events: none; }
+.ly-msg p { margin: 0; max-width: 260px; }
+.ly-msg button { pointer-events: auto; }
+.ly-follow {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 8px 16px; border-radius: 999px;
+  background: var(--text); color: #111; font-size: 12.5px; font-weight: 650; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+
 @media (max-width: 980px) {
   .decks, .cols, .tops { grid-template-columns: 1fr; }
   .col h2 { position: static; }
   .dock { grid-template-columns: minmax(200px, 1fr) minmax(220px, 1fr) auto; gap: 12px; }
 }
+/* Close to the smallest window: every dock button stays on the dock. */
+@media (max-width: 920px) {
+  .dock { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) auto; gap: 10px; }
+  .np { gap: 10px; }
+  .transport { min-width: 0; }
+  #sleep-left { display: none; } /* the time left is in the button's tooltip */
+  #sleep-btn.on { padding: 0 8px; }
+  .vol:hover .slide, .vol:focus-within .slide, .vol.open .slide { width: 64px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .disc, .eq b, .spinner { animation: none !important; }
+  .ly-lines.timed > * { transition: none; }
 }

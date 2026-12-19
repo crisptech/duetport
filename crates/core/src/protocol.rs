@@ -4,6 +4,7 @@
 //! other frames can reach the same channel, so the URL is checked before anything is parsed.
 
 use crate::likes::{self, Match};
+use crate::lyrics;
 use crate::sleep::SleepSet;
 use crate::search::{self, Hit, Kind};
 use crate::svc::{ServiceConfig, Svc};
@@ -62,6 +63,8 @@ pub enum PageMsg {
     /// otherwise the media really ended.
     /// `forced`: the site's own pause did nothing, so the media element was paused directly.
     Ended { held: bool, left: Option<f64>, forced: bool },
+    /// What the page lists as the lyrics of the song it names (see `lyrics`).
+    Lyrics { title: String, artist: String, found: lyrics::Found },
     /// The user pressed Duetport's add button on a song row inside the service page.
     QueueAdd { link: String, title: String, artist: String, art: Option<String> },
 }
@@ -292,6 +295,26 @@ pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
                 art: data["art"].as_str().and_then(image_url),
             }
         }
+        "lyrics" => {
+            let found = match data["state"].as_str()? {
+                "none" => lyrics::Found::None,
+                "signin" => lyrics::Found::SignIn,
+                "lines" => {
+                    let lines: Vec<_> = data["lines"]
+                        .as_array()?
+                        .iter()
+                        .take(lyrics::MAX_LINES)
+                        .map(|l| lyrics::Line { text: l["text"].as_str().unwrap_or("").trim().chars().take(lyrics::MAX_LINE_CHARS).collect(), start: num(&l["start"]) })
+                        .collect();
+                    if lines.iter().all(|l| l.text.is_empty()) {
+                        return None;
+                    }
+                    lyrics::Found::Lines { lines, credit: text(&data["credit"]), jump: data["jump"].as_bool().unwrap_or(false) }
+                }
+                _ => return None,
+            };
+            PageMsg::Lyrics { title: text(&data["title"]), artist: text(&data["artist"]), found }
+        }
         "likeSaved" => PageMsg::LikeSaved {
             id: u32::try_from(data["id"].as_u64()?).ok()?,
             idx: u32::try_from(data["idx"].as_u64()?).ok()?,
@@ -348,6 +371,9 @@ pub enum FrameCmd {
     Drag,
     /// Open or close the queue panel.
     QueuePanel(bool),
+    LyricsPanel(bool),
+    /// Move the song to line `i` of the lyrics on show (version `v` of them).
+    LyricJump { v: u32, i: usize },
     /// Add result `idx` of search `id` of `svc` to the queue (the link comes from our side).
     QueueAdd { svc: Svc, id: u32, idx: u32 },
     /// Add the song now playing to the queue.
@@ -410,6 +436,8 @@ pub fn parse_frame(body: &str) -> Option<FrameCmd> {
         "expand" => FrameCmd::Expand,
         "drag" => FrameCmd::Drag,
         "queuePanel" => FrameCmd::QueuePanel(v.get("open")?.as_bool()?),
+        "lyricsPanel" => FrameCmd::LyricsPanel(v.get("open")?.as_bool()?),
+        "lyricJump" => FrameCmd::LyricJump { v: u32::try_from(v.get("v")?.as_u64()?).ok()?, i: usize::try_from(v.get("i")?.as_u64()?).ok()? },
         "queueAdd" => FrameCmd::QueueAdd {
             svc: svc()?,
             id: u32::try_from(v.get("id")?.as_u64()?).ok()?,
@@ -440,6 +468,24 @@ pub fn parse_frame(body: &str) -> Option<FrameCmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyrics_are_parsed_and_bounded() {
+        let p = |data: &str| parse_page(&format!(r#"{{"svc":"spotify","type":"lyrics","data":{data}}}"#)).map(|m| m.1);
+        let Some(PageMsg::Lyrics { title, found: lyrics::Found::Lines { lines, credit, jump }, .. }) =
+            p(r#"{"title":" S ","artist":"A","state":"lines","credit":"C","jump":true,"lines":[{"text":" a ","start":1.5},{"text":""},{"start":-1,"text":"<b>b</b>"}]}"#)
+        else {
+            panic!("not read")
+        };
+        assert_eq!((title.as_str(), credit.as_str(), jump), ("S", "C", true));
+        assert_eq!(lines.iter().map(|l| (l.text.as_str(), l.start)).collect::<Vec<_>>(), [("a", Some(1.5)), ("", None), ("<b>b</b>", None)]);
+        assert_eq!(p(r#"{"title":"S","artist":"A","state":"none"}"#), Some(PageMsg::Lyrics { title: "S".into(), artist: "A".into(), found: lyrics::Found::None }));
+        assert_eq!(p(r#"{"title":"S","state":"lines","lines":[{"text":" "}]}"#), None, "blank lines only");
+        assert_eq!(p(r#"{"title":"S","state":"other"}"#), None);
+        let many = format!(r#"{{"title":"S","state":"lines","lines":[{}]}}"#, vec![format!(r#"{{"text":"{}"}}"#, "x".repeat(900)); 700].join(","));
+        let Some(PageMsg::Lyrics { found: lyrics::Found::Lines { lines, .. }, .. }) = p(&many) else { panic!("not read") };
+        assert_eq!((lines.len(), lines[0].text.len()), (lyrics::MAX_LINES, lyrics::MAX_LINE_CHARS));
+    }
 
     fn ytm() -> ServiceConfig {
         ServiceConfig::real(Svc::Ytm)
@@ -669,6 +715,9 @@ mod tests {
     fn parses_queue_and_sleep_commands() {
         let f = parse_frame;
         assert_eq!(f(r#"{"cmd":"queuePanel","open":true}"#), Some(FrameCmd::QueuePanel(true)));
+        assert_eq!(f(r#"{"cmd":"lyricsPanel","open":true}"#), Some(FrameCmd::LyricsPanel(true)));
+        assert_eq!(f(r#"{"cmd":"lyricJump","v":3,"i":7}"#), Some(FrameCmd::LyricJump { v: 3, i: 7 }));
+        assert_eq!(f(r#"{"cmd":"lyricJump","v":3,"i":-1}"#), None);
         assert_eq!(f(r#"{"cmd":"queueAdd","svc":"ytm","id":3,"idx":1}"#), Some(FrameCmd::QueueAdd { svc: Svc::Ytm, id: 3, idx: 1 }));
         assert_eq!(f(r#"{"cmd":"queueAdd","id":3,"idx":1}"#), None);
         assert_eq!(f(r#"{"cmd":"queueAddPlaying"}"#), Some(FrameCmd::QueueAddPlaying));

@@ -151,7 +151,7 @@ impl Player {
             PageMsg::Theme(v) => s.theme_applied = v,
             PageMsg::Liked(v) => s.liked = v,
             // Search, home picks and like lists are the app's business, not playback state.
-            PageMsg::UserPause | PageMsg::Results { .. } | PageMsg::SearchKey | PageMsg::Picks { .. } | PageMsg::LikeMatches { .. } | PageMsg::LikeSaved { .. } | PageMsg::Ended { .. } | PageMsg::QueueAdd { .. } => {}
+            PageMsg::UserPause | PageMsg::Lyrics { .. } | PageMsg::Results { .. } | PageMsg::SearchKey | PageMsg::Picks { .. } | PageMsg::LikeMatches { .. } | PageMsg::LikeSaved { .. } | PageMsg::Ended { .. } | PageMsg::QueueAdd { .. } => {}
         }
         fx.extend(self.mute_effects());
         if *self != before {

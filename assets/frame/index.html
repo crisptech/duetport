@@ -173,6 +173,7 @@
       <div class="dtools">
         <button id="q-add" class="round sm" type="button" disabled title="Add this song to the queue" aria-label="Add this song to the queue"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M4 6h11M4 11h11M4 16h7M17 13v7M13.5 16.5h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
         <button id="sleep-btn" class="round sm" type="button" title="Sleep timer" aria-label="Sleep timer" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M19.5 14.6A7.8 7.8 0 0 1 9.4 4.5a7.8 7.8 0 1 0 10.1 10.1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span id="sleep-left" class="tag" hidden></span></button>
+        <button id="lyrics-btn" class="round sm" type="button" title="Lyrics" aria-label="Lyrics" aria-pressed="false"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><rect x="5" y="3.5" width="6" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2.5 11a5.5 5.5 0 0 0 11 0M8 16.5v4M15.5 5H21M15.5 9H21M16.5 13H21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
         <button id="queue-btn" class="round sm" type="button" title="Queue" aria-label="Queue" aria-pressed="false"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M4 6h13M4 11h13M4 16h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M14.5 14v6l5-3z" fill="currentColor"/></svg><span id="queue-count" class="tag" hidden></span></button>
       </div>
       <div class="vol" data-svc="ytm">
@@ -216,6 +217,18 @@
     </div>
   </div>
   <p class="q-hint">Drag to reorder (or Alt + arrow keys). When the queue runs out, the service playing carries on with its own picks.</p>
+</aside>
+<aside id="lyrics" class="queue lyrics" aria-labelledby="lyrics-h" hidden>
+  <header class="q-head">
+    <div class="ly-title"><h2 id="lyrics-h">Lyrics</h2><p id="ly-for"></p></div>
+    <button id="ly-close" class="round sm" type="button" title="Close the lyrics" aria-label="Close the lyrics"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+  </header>
+  <div id="ly-scroll" class="q-scroll ly-scroll" tabindex="-1">
+    <div id="ly-lines" class="ly-lines"></div>
+    <p id="ly-credit" class="ly-credit"></p>
+  </div>
+  <div id="ly-msg" class="ly-msg" role="status"><p id="ly-text"></p><button id="ly-open" type="button" class="lp-go" hidden></button></div>
+  <button id="ly-follow" type="button" class="ly-follow" hidden>Follow the song</button>
 </aside>
 <div id="sleep-menu" class="menu sleep-menu" role="menu" aria-label="Sleep timer" hidden>
   <p class="menu-h">Pause playback</p>

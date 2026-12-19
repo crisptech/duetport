@@ -286,6 +286,7 @@ fn main() {
         likes: Default::default(),
         queue,
         queue_path,
+        lyrics: Default::default(),
         hold_sent: [None, None],
         sleep: Default::default(),
         popup: Default::default(),

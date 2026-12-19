@@ -13,6 +13,10 @@
 // rowAt(el) (the song row `el` is in: { row, link, title, artist, art }, or null). SVC.playing()
 // (whether the page's music plays) and SVC.touchedAt() (the last real click or key) are added here.
 // dropPlay() (another command takes over from a start still being watched).
+// lyrics (optional): the site's own lyrics for the playing song: state() = 'open', 'closed',
+// 'off' (none for this song), 'signin' or null (its button is not there), isOpen() (also while
+// off), busy() (optional: not to be pressed now), press(on), read() =
+// { lines: [{ text, start }], credit } and, where the site takes it, jump(seconds).
 (function (CFG, SVC) {
   'use strict';
   if (window.top !== window) return;
@@ -37,8 +41,12 @@
   } : null;
   let lastMeta = '';
   let lastLiked;
+  let songKey = '';
+  let songAt = 0; // when the song on this page last changed
   const sendMeta = () => {
     const m = metaOf(ms && ms.metadata);
+    const k = m ? m.title + '\u001f' + m.artist : '';
+    if (k && k !== songKey) { songKey = k; songAt = Date.now(); lyTick(); }
     const j = JSON.stringify(m);
     // A new song forgets its liked state on the host's side: say it again on the next check.
     if (j !== lastMeta) { lastMeta = j; post('meta', m); lastLiked = undefined; }
@@ -552,6 +560,101 @@
     document.addEventListener('pointerout', (e) => { if (!e.relatedTarget && addRow) hideAdd(); }, true);
   }
 
+  // ---- Lyrics -------------------------------------------------------------------------------
+  // Only while Duetport's lyrics panel is open and this page plays: open the site's own lyrics
+  // and send the host what they list, for the song they belong to. When the panel closes, the
+  // site's lyrics close again if they were opened from here.
+  const LY_SETTLE_MS = 1200; // the site's button can still say 'off' for the last song this long
+  const LY_PRESS_MS = 600; // pressed sooner after a song change, it can bring the last song's words
+  const LY_STALE_MS = 5000; // the last song's very words: taken for this one only after this long
+  let lyOn = false;
+  let lyTimer = 0;
+  let lySong = '';
+  let lySince = 0;
+  let lyPressAt = 0;
+  let lyAtPress = ''; // the words on the page when it was pressed
+  let lyOld = ''; // the words on the page when the song changed
+  let lyOpened = false; // opened from here, so closed from here
+  let lySent = '';
+  let lySentAt = 0;
+  let lySeen = { song: '', words: '', starts: [] };
+  let lyClose = 0;
+  const lyRead = () => {
+    const r = SVC.lyrics.read();
+    const words = r && r.lines.some((l) => l.text) ? JSON.stringify(r.lines) : '';
+    return { r, words };
+  };
+  const lySend = (key, data) => {
+    if (lySent === key) return;
+    const m = ms.metadata;
+    lySent = key; lySentAt = Date.now();
+    post('lyrics', Object.assign({ title: m.title, artist: m.artist }, data));
+  };
+  const lyBusy = () => !!(SVC.lyrics.busy && SVC.lyrics.busy());
+  const lyTick = () => {
+    if (!lyOn || !SVC.lyrics || !ms) return;
+    const m = ms.metadata;
+    if (!m || !m.title || lastAd || adNow()) return;
+    const now = Date.now();
+    const song = m.title + '\u001f' + m.artist;
+    if (song !== lySong) {
+      lySong = song; lySince = song === songKey && songAt ? songAt : now; lySent = '';
+      try { lyOld = lyRead().words; } catch (_) { lyOld = ''; }
+    }
+    try {
+      const st = SVC.lyrics.state();
+      if (st === 'signin') { lySend('signin', { state: 'signin' }); return; }
+      if (st === 'off') { if (now - lySince >= LY_SETTLE_MS) lySend('none', { state: 'none' }); return; }
+      if (st === 'closed') {
+        // Sent already (the user closed them in the page): leave them closed for this song.
+        if (lySent || lyBusy() || now - lyPressAt < 1500 || now - lySince < LY_PRESS_MS) return;
+        lyPressAt = now; lyAtPress = lyRead().words; lyOpened = true;
+        SVC.lyrics.press(true);
+        return;
+      }
+      if (st !== 'open') return;
+      const { r, words } = lyRead();
+      if (!words) return;
+      if ((words === lyOld || (words === lySeen.words && song !== lySeen.song)) && now - lySince < LY_STALE_MS) return;
+      if (words === lyAtPress && now - lyPressAt < 1500) return;
+      lySeen = { song, words, starts: r.lines.map((l) => l.start) };
+      lySend(words, { state: 'lines', lines: r.lines, credit: r.credit || '', jump: !!SVC.lyrics.jump });
+    } catch (_) { /* page changed under us */ }
+  };
+  const lyCloseNow = () => { try { if (SVC.lyrics.isOpen() && !lyBusy()) SVC.lyrics.press(false); } catch (_) { /* page changed */ } };
+  const setLyrics = (on) => {
+    if (!SVC.lyrics || lyOn === on) return;
+    lyOn = on;
+    clearInterval(lyTimer); clearInterval(lyClose);
+    if (on) {
+      // Asked again before they had closed: they are still ours to close.
+      try { lyOpened = lyOpened && SVC.lyrics.isOpen(); } catch (_) { lyOpened = false; }
+      lySong = ''; lySent = ''; lyPressAt = 0; lyAtPress = '';
+      lyTimer = setInterval(lyTick, 250);
+      lyTick();
+    } else if (lyOpened) {
+      lyCloseNow();
+      // A step back that is still to come (a song just started) can bring them up once more, and
+      // while the site's button is off (a song without lyrics) it takes no press: look again, until
+      // they are closed or the user is busy in the page.
+      const t0 = Date.now();
+      lyClose = setInterval(() => {
+        let open = false;
+        try { open = SVC.lyrics.isOpen(); } catch (_) { /* page changed */ }
+        if (lastInput > t0 || (!open && Date.now() - t0 > 6000)) { clearInterval(lyClose); lyOpened = false; return; }
+        lyCloseNow();
+      }, 500);
+    }
+  };
+  // The host still waits: look now (this page's own timers may be slowed down), and say it again
+  // if it was said a moment ago.
+  const lyPoll = () => { if (lySent && Date.now() - lySentAt > 800) lySent = ''; lyTick(); };
+  const lyJumpTo = (i) => {
+    if (!lyOn || !SVC.lyrics || !SVC.lyrics.jump || lySong !== lySeen.song) return;
+    const secs = lySeen.starts[i];
+    if (secs != null) try { SVC.lyrics.jump(secs); } catch (_) { /* page changed under us */ }
+  };
+
   // ---- Commands from the host -----------------------------------------------------------------
   const call = (action) => {
     const h = handlers[action];
@@ -580,6 +683,9 @@
       case 'likePoll': likePoll(); break;
       case 'likeEnd': likeEnd(); break;
       case 'volume': if (arg) setLevel(arg.v); break;
+      case 'lyrics': setLyrics(!!(arg && arg.on)); break;
+      case 'lyricsPoll': lyPoll(); break;
+      case 'lyricJump': if (arg && Number.isInteger(arg.i)) lyJumpTo(arg.i); break;
       case 'hold': setHold(arg && arg.on); break;
       // Only through the page's own seek handler (offered only when it has one).
       case 'seek': {

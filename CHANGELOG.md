@@ -4,6 +4,18 @@ All notable changes to Duetport are listed here. Versions follow [Semantic Versi
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-19
+
+Lyrics of the song playing, next to the page.
+
+- Lyrics: the microphone in the dock opens a panel with the playing song's lyrics, in the queue's place (beside the page, or over it in a window under 900 px wide). They come only from the service that plays the song, with its credit line. For Spotify songs the line being sung lights up and stays in view; scroll yourself and it stops following until you press **Follow the song**, and clicking a line jumps there. YouTube Music gives plain text without times, so there you scroll by hand. The panel follows the song, also when the queue goes from one service to the other, and says so when a service has no lyrics for a song, wants you to sign in (Spotify), plays an ad or does not answer.
+- Duetport reads lyrics only while the panel is open, keeps them in memory for the song playing, and never saves, logs or sends them. Closing the panel closes the lyrics it opened in the service's page.
+- Tried on the real sites (muted) with 10 songs in each service, every song a switch from one service to the other: the right lyrics, or the right "no lyrics" message, 20 of 20 times, after a median 1.0 s and at most 2.0 s. Spotify had lyrics for 8 of the 10, YouTube Music for 3 (it has none for most videos). Lines lit within 0.06 s of their time (Spotify's own highlight: 0.2 to 1.2 s late), and 6 of 6 jumps landed on their line.
+- The dock keeps all its buttons in sight down to the smallest window, also with a volume slider open. Under 920 px the sleep timer shows its time left in the tooltip only.
+- Fixed: after starting two Spotify songs right after each other, Spotify's page stayed on a song's page instead of going back to where you were.
+
+129 unit tests and 134 built-in self-test checks pass (0.5.1: 120 and 112). Against 0.5.1 (median of 5 interleaved runs on the built-in test pages): window ready in 465 ms (469), idle 0.05% CPU (0.04%), 223 MB private memory (223). With a song playing, the lyrics following it take 0.1 to 0.3% CPU more. Installer 1.94 MB (1.92).
+
 ## 0.5.1 - 2026-12-19
 
 Spotify songs start again. Spotify changed its web player on 2026-12-19, which broke parts of 0.5.0.

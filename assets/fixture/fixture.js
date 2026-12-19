@@ -115,8 +115,92 @@
     npw.__reactProps$fixture = { children: [null, { props: { uri: (m.title === 'Advertisement' ? 'spotify:ad:' : 'spotify:track:') + playingId } }] };
     npLink.textContent = m.title;
     // No like button during an ad, as on the sites.
-    if (m.artist === 'Example Advertiser' || m.title === 'Advertisement') { playerBar.replaceChildren(); const b = npw.querySelector('button[aria-checked]'); if (b) b.remove(); } else showLike(m.title);
+    if (m.artist === 'Example Advertiser' || m.title === 'Advertisement') { playerBar.replaceChildren(); const b = npw.querySelector('button[aria-checked]'); if (b) b.remove(); } else { showLike(m.title); songLyrics(m.title); }
   };
+
+  // ---- Lyrics, shaped like each site's (seen 2026-12-19) ------------------------------------
+  // YouTube Music: the second tab of the player page, plain text with a source. A moment after a
+  // song change the tab switches off for a song without lyrics, while the last song's words stay.
+  // Spotify: a button in the player bar opens a side panel of rows that carry their start time in
+  // the data they are drawn from; a click on a row moves the song there. Another page closes the
+  // panel and going back opens it again. "Fixture Three" has no lyrics. The words are made up.
+  const VERSES = ['A quiet tone to start the day', 'The needle finds its way', 'Two rooms, one door between', 'The softest hum you have ever seen', 'Count the seconds, let them go', 'Left is fast and right is slow', 'Nobody sings this but the machine', 'Green light, red light, in between', 'Hold the note a little more', 'Then close the door'];
+  const hasLyrics = (title) => !/three$/i.test(title);
+  const versesOf = (title) => { const n = Array.from(title).reduce((a, c) => a + c.charCodeAt(0), 0); return VERSES.map((_, j) => VERSES[(j * 3 + n) % VERSES.length]).concat('This was ' + title); };
+  const CREDIT = 'Stand-in lyrics, written for Duetport';
+  let lyTitle = '';
+  let lyPresses = 0;
+  let lyRestarts = 0;
+  let songLyrics = () => {};
+  let leftOpen = () => {}; // the lyrics left open, holding an older song's words
+  if (svc === 'ytm') {
+    const tab = (name, on) => { const x = document.createElement('tp-yt-paper-tab'); x.textContent = name; x.setAttribute('aria-selected', String(on)); x.setAttribute('aria-disabled', 'false'); return x; };
+    const tabs = [tab('Up next', true), tab('Lyrics', false), tab('Related', false)];
+    const pp = document.createElement('ytmusic-player-page');
+    const body = document.createElement('ytmusic-tab-renderer');
+    const shelf = document.createElement('ytmusic-description-shelf-renderer');
+    const words = document.createElement('div'); words.className = 'description';
+    const foot = document.createElement('div'); foot.className = 'footer';
+    shelf.append(words, foot); body.appendChild(shelf); pp.append(...tabs, body);
+    document.querySelector('main').appendChild(pp);
+    const selected = () => tabs[1].getAttribute('aria-selected') === 'true';
+    const fill = () => { if (selected() && hasLyrics(lyTitle)) { words.textContent = versesOf(lyTitle).join('\r\n'); foot.textContent = CREDIT; } };
+    tabs.forEach((x, k) => x.addEventListener('click', () => {
+      if (x.getAttribute('aria-disabled') === 'true') return;
+      lyPresses++;
+      tabs.forEach((y) => y.setAttribute('aria-selected', String(y === x)));
+      if (k === 1) { body.setAttribute('page-type', 'MUSIC_PAGE_TYPE_TRACK_LYRICS'); setTimeout(fill, 160); } else body.removeAttribute('page-type');
+    }));
+    leftOpen = (title) => {
+      tabs.forEach((y, k) => y.setAttribute('aria-selected', String(k === 1)));
+      body.setAttribute('page-type', 'MUSIC_PAGE_TYPE_TRACK_LYRICS');
+      words.textContent = versesOf(title).join('\n');
+    };
+    songLyrics = (title) => { lyTitle = title; setTimeout(() => { if (lyTitle !== title) return; tabs[1].setAttribute('aria-disabled', String(!hasLyrics(title))); setTimeout(fill, 50); }, 450); };
+  } else {
+    const b = document.createElement('button');
+    b.setAttribute('data-testid', 'lyrics-button'); b.setAttribute('aria-pressed', 'false'); b.textContent = 'Lyrics';
+    npw.after(b);
+    const panel = document.createElement('aside');
+    document.body.appendChild(panel);
+    const npv = document.createElement('div'); npv.setAttribute('data-testid', 'lyrics-npv-section');
+    const rowFor = (text, start) => {
+      const r = document.createElement('div');
+      r.setAttribute('data-testid', 'lyrics-line'); r.textContent = text;
+      r.__reactFiber$fixture = { memoizedProps: {}, return: { memoizedProps: { start } } };
+      r.addEventListener('click', () => { audio.currentTime = start / 1000; });
+      return r;
+    };
+    npv.appendChild(rowFor('A preview line', 0)); document.body.appendChild(npv);
+    const openAt = Object.create(null);
+    // The position slider: milliseconds, in steps of 5 s.
+    const bar = document.createElement('div'); bar.setAttribute('data-testid', 'playback-progressbar');
+    const range = document.createElement('input');
+    Object.assign(range, { type: 'range', min: 0, max: 30000, step: 5000 });
+    range.addEventListener('change', () => { audio.currentTime = Number(range.value) / 1000; });
+    bar.appendChild(range); b.after(bar);
+    const draw = () => {
+      const on = !!openAt[location.pathname];
+      b.setAttribute('aria-pressed', String(on));
+      if (!on || !hasLyrics(lyTitle)) { panel.replaceChildren(); return; }
+      const foot = document.createElement('div'); foot.textContent = CREDIT;
+      panel.replaceChildren(rowFor('', 0), ...versesOf(lyTitle).map((v, j) => rowFor(v, 1000 + j * 2000)), foot);
+    };
+    b.addEventListener('click', () => {
+      lyPresses++; openAt[location.pathname] = !openAt[location.pathname]; setTimeout(draw, 120);
+      // On a track page the site started by itself, this starts the song over.
+      if (/autoplay_ok/.test(location.search)) { lyRestarts++; setTimeout(() => { audio.currentTime = 0; }, 400); }
+    });
+    window.addEventListener('popstate', () => { if (location.pathname.startsWith('/track/') && !document.querySelector('[data-track="' + location.pathname.slice(7) + '"]')) openAt[location.pathname] = false; draw(); });
+    songLyrics = (title) => { lyTitle = title; setTimeout(() => { if (lyTitle !== title) return; b.disabled = !hasLyrics(title); draw(); }, 200); };
+  }
+  // For the self-test: whether the site's own lyrics are open, how often they were pressed.
+  const lyricsState = () => {
+    const x = document.querySelectorAll('tp-yt-paper-tab')[1] || document.querySelector('[data-testid="lyrics-button"]');
+    return { open: x.getAttribute('aria-selected') === 'true' || x.getAttribute('aria-pressed') === 'true', presses: lyPresses, restarts: lyRestarts };
+  };
+  const signOut = (out) => { acc.setAttribute('data-testid', out ? 'login-button' : 'user-widget-link'); };
+
   const load = (k, autoplay) => {
     i = (k + tracks.length) % tracks.length;
     const t = tracks[i];
@@ -398,6 +482,7 @@
   } else {
     window.addEventListener('popstate', () => {
       const tr = /^\/track\/(\w+)$/.exec(location.pathname);
+      if (tr && trackButton(tr[1])) return; // the page on show already
       if (tr) { history.replaceState({}, '', location.pathname + '?autoplay_ok=1'); const at = location.pathname; setTimeout(() => { if (location.pathname === at) renderTrackPage(tr[1]); }, 300); return; }
       const m = /^\/search\/(.+)$/.exec(location.pathname);
       // Back on the home address: home again, as the site does.
@@ -429,7 +514,7 @@
     results.replaceChildren(el('h2', {}, 'A ' + kind + ' page'));
   });
 
-  window.__fixture = Object.freeze({ ad, state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches, skipped, presses, liked: Array.from(liked), dialogs }) });
+  window.__fixture = Object.freeze({ ad, signOut, lyrics: lyricsState, leftOpen: (title) => leftOpen(title), state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches, skipped, presses, liked: Array.from(liked), dialogs }) });
   // A watch address plays that track at once, like the real site; the home address shows home.
   const watching = location.pathname === '/watch' && tracks.findIndex((x) => x.id === new URLSearchParams(location.search).get('v'));
   if (watching !== false && watching >= 0) { load(watching, true); setPage('watch'); } else {

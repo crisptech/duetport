@@ -61,6 +61,34 @@
       if (!id && location.pathname === '/watch') id = new URLSearchParams(location.search).get('v') || '';
       return VIDEO_ID.test(id) ? 'watch?v=' + id : null;
     },
+    // The player page's tabs are Up next, Lyrics, Related (seen 2026-12-19): the second is off for
+    // a song without lyrics, while the last song's words stay in the page. Pressing it changes
+    // neither the address nor what is on screen while the player page is closed.
+    lyrics: {
+      tabs() { return document.querySelectorAll('ytmusic-player-page tp-yt-paper-tab'); },
+      state() {
+        const T = this.tabs();
+        if (T.length < 3) return null;
+        if (T[1].getAttribute('aria-disabled') === 'true') return 'off';
+        return this.isOpen() ? 'open' : 'closed';
+      },
+      isOpen() { const T = this.tabs(); return T.length > 2 && T[1].getAttribute('aria-selected') === 'true'; },
+      press(on) {
+        const T = this.tabs();
+        if (on) {
+          this.was = Math.max(0, Array.from(T).findIndex((x) => x.getAttribute('aria-selected') === 'true'));
+          T[1].click();
+        } else (T[this.was] && T[this.was].getAttribute('aria-disabled') !== 'true' ? T[this.was] : T[0]).click();
+      },
+      read() {
+        const shelf = document.querySelector('ytmusic-tab-renderer[page-type="MUSIC_PAGE_TYPE_TRACK_LYRICS"] ytmusic-description-shelf-renderer');
+        const words = ((shelf && shelf.querySelector('.description')) || {}).textContent || '';
+        return {
+          lines: words.trim() ? words.trim().split(/\r?\n/).map((x) => ({ text: t(x) })) : [],
+          credit: t(((shelf && shelf.querySelector('.footer')) || {}).textContent),
+        };
+      },
+    },
     likeNow() {
       const old = likeIn(document.querySelector('ytmusic-player-bar'));
       if (old) return old;

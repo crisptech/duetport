@@ -6,7 +6,7 @@ Your YouTube Music and Spotify accounts in one Windows window.
 
 Duetport shows each service's own web player, one at a time, inside a single app with a shared
 sidebar, a Home page that searches both and remembers what you play, one queue that mixes songs
-from both, one player dock, one entry in Windows media controls, a tray icon and a small
+from both, the playing song's lyrics, one player dock, one entry in Windows media controls, a tray icon and a small
 always-on-top player. You sign in with your own accounts. Nothing is downloaded, unlocked or
 copied: playback, ads and account limits are exactly what the services' own websites give you.
 
@@ -24,6 +24,8 @@ copied: playback, ads and account limits are exactly what the services' own webs
 ![The queue beside Spotify's page: songs from both services, playing one after another (shown with the built-in test pages)](docs/screenshots/queue.png)
 
 ![Liking a YouTube Music song on Spotify: the green heart lists Spotify's top matches to pick from (shown with the built-in test pages)](docs/screenshots/likes.png)
+
+![The lyrics beside Spotify's page, with the line being sung lit (shown with the built-in test pages and made-up lyrics)](docs/screenshots/lyrics.png)
 
 <img src="docs/screenshots/mini.png" alt="The mini player, with a heart for each service" width="416">
 
@@ -64,6 +66,13 @@ copied: playback, ads and account limits are exactly what the services' own webs
   **Next** goes to the queue while songs wait. When the queue runs out, the service playing
   carries on with its own picks. Ads are never cut: a queued song waits until an ad is over. The
   queue (up to 200 songs) is kept when you quit.
+- **Lyrics of the song playing**, beside the page, from the service that plays it. For Spotify
+  songs the line being sung lights up and stays in view; scroll yourself and it stops following
+  until you press **Follow the song**, and clicking a line jumps there. YouTube Music gives its
+  lyrics as plain text without times, so there you scroll by hand. The panel moves on with the
+  song, also when the queue goes from one service to the other. It says so when the service has
+  no lyrics for a song (common for videos on YouTube Music) or wants you to sign in first
+  (Spotify). Duetport looks nowhere else for lyrics.
 - **Sleep timer.** The moon in the dock pauses playback in 15, 30, 45 or 60 minutes, or at the
   end of the song playing.
 - **Song pop-ups (optional, off by default).** When the song changes while Duetport is minimised,
@@ -139,6 +148,9 @@ The installer is not code-signed yet, so Windows SmartScreen may warn the first 
   when you point at it inside a service's page. The queue button in the dock (with the count)
   opens the panel. In a window at least 900 px wide the panel sits beside the page; narrower, it
   covers the page until you close it (Esc, the X or a click outside).
+- **Lyrics**: the microphone in the dock. The panel takes the queue's place, so one of the two is
+  open at a time. Esc (with the panel in use), the X or the button again closes it. With the
+  keyboard, Up and Down move between the lines of a Spotify song and Enter jumps to one.
 - **Sleep timer**: the moon in the dock. It shows the time left while it runs; choose **Off** to
   cancel.
 - **Search** (the box at the top of Home, or Ctrl+K anywhere in the window): start typing and both
@@ -184,6 +196,9 @@ duetport [options]
   does not store or log what you search for.
 - The queue (`queue.json` in the same folder: each song's title, artist, artwork link and its own
   link in its service) stays on this PC. Clear empties it.
+- Lyrics are read from the playing service's own page, and only while the lyrics panel is open:
+  Duetport then opens the site's lyrics there and closes them again with the panel. They are kept
+  in memory for the song playing, and are never saved, logged or sent anywhere.
 - Likes are made with each site's own like button in your signed-in page, so they are saved by
   the service like any other like. Duetport saves no list of them (it only remembers, until you
   quit, which songs you liked from the list) and never removes one.

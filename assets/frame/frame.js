@@ -1,6 +1,6 @@
 // Duetport frame: rail, Home (decks, history, picks, search), settings and the player dock.
-// State comes from the host through window.dp.update(state), dp.search(results) and
-// dp.home(data); clicks go back as small JSON commands. Text is set with textContent only.
+// State comes from the host through window.dp.update(state), dp.search(results), dp.lyrics(words)
+// and dp.home(data); clicks go back as small JSON commands. Text is set with textContent only.
 (function () {
   'use strict';
   const $ = (id) => document.getElementById(id);
@@ -134,6 +134,7 @@
     renderHearts(np);
     renderLikePick();
     renderQueue();
+    renderLyrics();
     renderSleep();
     const qa = $('q-add');
     qa.disabled = !(np && np.canQueue);
@@ -141,13 +142,14 @@
     qa.setAttribute('aria-label', qa.disabled ? 'Add the song playing to the queue' : qa.title);
     posAt = performance.now();
     tick();
+    lyFollow();
 
     renderDecks();
     $('settings').hidden = !S.settingsOpen;
     $('settings-btn').classList.toggle('active', !!S.settingsOpen);
     setHomeOpen(!!S.homeOpen && !S.settingsOpen);
     // Behind the like list there is nothing to load: the page only stepped aside.
-    $('placeholder').hidden = !!panel || !!(S.likes && S.likes.finder) || !!(S.queue && S.queue.open && !S.queue.beside);
+    $('placeholder').hidden = !!panel || !!(S.likes && S.likes.finder) || !!(S.queue && !S.queue.beside && (S.queue.open || (S.lyrics && S.lyrics.open)));
     // The shown service's page could not load: the app hides it and this says so.
     const failed = !!(S[S.shown] && S[S.shown].failed);
     $('placeholder').classList.toggle('failed', failed);
@@ -573,7 +575,8 @@
     const n = Q.items.length;
     const open = !!Q.open;
     $('queue').hidden = !open;
-    document.body.classList.toggle('q-beside', open && !!Q.beside);
+    const lyricsOpen = !!(S.lyrics && S.lyrics.open);
+    document.body.classList.toggle('q-beside', (open || lyricsOpen) && !!Q.beside);
     const qb = $('queue-btn');
     qb.classList.toggle('on', open);
     qb.setAttribute('aria-pressed', open ? 'true' : 'false');
@@ -583,7 +586,7 @@
     tag.hidden = !n;
     tag.textContent = n > 99 ? '99+' : String(n);
     // In a narrow window the panel covers the page; the scrim behind it closes it.
-    if (!(S.likes && S.likes.finder)) $('scrim').hidden = !(open && !Q.beside);
+    if (!(S.likes && S.likes.finder)) $('scrim').hidden = !((open || lyricsOpen) && !Q.beside);
     if (!open) return;
     $('q-count').textContent = n ? plural(n, 'song', 'songs') : '';
     $('q-shuffle').disabled = n < 2;
@@ -604,6 +607,125 @@
     qFocus = null;
     const row = want != null && list.querySelector('.q-row[data-id="' + want + '"] .q-main');
     if (row) row.focus();
+  }
+
+  // ---- lyrics ------------------------------------------------------------------------------
+  // What the playing service lists for its song. Lines with times (Spotify) light up from the
+  // dock's own clock and stay in view until the user scrolls; plain text (YouTube Music) is
+  // only for reading. The words are set as text and kept nowhere else.
+  let L = null;
+  let lyKey = -1;
+  let lyNow = -1;
+  let lyFollowing = true;
+  let lyTimer = 0;
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  const LY_TEXT = {
+    nothing: () => 'Play a song to see its lyrics here.',
+    ad: () => 'An ad is playing. The lyrics come with the song.',
+    loading: () => 'Loading lyrics',
+    none: (k) => (k === 'ytm' ? 'YouTube Music has no lyrics for this version of the song. Videos often have none; the album version may.' : 'Spotify has no lyrics for this song.'),
+    signin: (k) => label[k] + ' shows lyrics only when you are signed in.',
+    failed: (k) => "Couldn't read the lyrics from " + label[k] + '.',
+  };
+  function renderLyrics() {
+    const open = !!(S && S.lyrics && S.lyrics.open);
+    const was = !$('lyrics').hidden;
+    $('lyrics').hidden = !open;
+    const b = $('lyrics-btn');
+    b.classList.toggle('on', open);
+    b.setAttribute('aria-pressed', open ? 'true' : 'false');
+    if (!open) { clearTimeout(lyTimer); return; }
+    if (!L) return;
+    if (L.svc) $('lyrics').dataset.svc = L.svc; else delete $('lyrics').dataset.svc;
+    $('ly-for').textContent = [L.title, L.artist].filter(Boolean).join(' \u00b7 ');
+    const ready = L.status === 'ready';
+    $('ly-scroll').hidden = !ready;
+    $('ly-msg').hidden = ready;
+    const text = ready ? '' : LY_TEXT[L.status](L.svc);
+    if ($('ly-text').textContent !== text) $('ly-text').textContent = text;
+    $('ly-open').hidden = L.status !== 'signin';
+    $('ly-open').textContent = 'Open ' + (label[L.svc] || '');
+    if (!ready) { $('ly-follow').hidden = true; return; }
+    if (lyKey !== L.v) {
+      lyKey = L.v; lyNow = -1; lyFollowing = true;
+      $('ly-credit').textContent = L.credit;
+      const box = $('ly-lines');
+      box.classList.toggle('timed', L.timed);
+      box.replaceChildren(...L.lines.map(([, words], i) => {
+        const e = make(words && L.jump ? 'button' : 'p', words ? '' : 'gap', words);
+        if (words && L.jump) { e.type = 'button'; e.tabIndex = -1; e.dataset.i = i; }
+        return e;
+      }));
+      const first = box.querySelector('button');
+      if (first) first.tabIndex = 0;
+      $('ly-scroll').scrollTop = 0;
+    }
+    if (!was) { lyNow = -1; lyFollowing = true; }
+  }
+  // Lights the line being sung, then waits for the next one's start.
+  function lyFollow() {
+    clearTimeout(lyTimer);
+    if (!L || !L.timed || $('lyrics').hidden || $('ly-scroll').hidden) { $('ly-follow').hidden = true; return; }
+    const np = S && S.nowPlaying;
+    if (!np || np.position == null) return;
+    const p = np.position + (np.playing ? (performance.now() - posAt) / 1000 : 0);
+    let i = -1;
+    while (i + 1 < L.lines.length && L.lines[i + 1][0] <= p + 0.02) i++;
+    if (i !== lyNow) {
+      const box = $('ly-lines');
+      if (box.children[lyNow]) { box.children[lyNow].classList.remove('now'); box.children[lyNow].removeAttribute('aria-current'); }
+      lyNow = i;
+      const row = box.children[i];
+      if (row) {
+        row.classList.add('now');
+        row.setAttribute('aria-current', 'true');
+        if (row.dataset.i && !box.contains(document.activeElement)) { const t = box.querySelector('button[tabindex="0"]'); if (t) t.tabIndex = -1; row.tabIndex = 0; }
+      }
+      if (lyFollowing) lyShow(calm.matches ? 'auto' : 'smooth');
+    }
+    $('ly-follow').hidden = lyFollowing;
+    const next = L.lines[i + 1];
+    if (np.playing && next) lyTimer = setTimeout(lyFollow, Math.max(20, Math.min(2000, (next[0] - p) * 1000)));
+  }
+  // The line being sung, a third of the way down.
+  function lyShow(behavior) {
+    const row = $('ly-lines').children[Math.max(0, lyNow)];
+    const sc = $('ly-scroll');
+    if (!row) return;
+    const top = row.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
+    sc.scrollTo({ top: Math.max(0, top - sc.clientHeight / 3), behavior });
+  }
+  const lyOwnScroll = () => { if (L && L.timed && lyFollowing) { lyFollowing = false; $('ly-follow').hidden = false; } };
+  function wireLyrics() {
+    const sc = $('ly-scroll');
+    const close = () => { post({ cmd: 'lyricsPanel', open: false }); };
+    $('lyrics-btn').addEventListener('click', () => post({ cmd: 'lyricsPanel', open: !(S && S.lyrics && S.lyrics.open) }));
+    $('ly-close').addEventListener('click', () => { close(); $('lyrics-btn').focus(); });
+    $('ly-open').addEventListener('click', () => { if (L && L.svc) post({ cmd: 'show', svc: L.svc }); });
+    $('ly-follow').addEventListener('click', () => { lyFollowing = true; $('ly-follow').hidden = true; lyShow(calm.matches ? 'auto' : 'smooth'); });
+    sc.addEventListener('wheel', lyOwnScroll, { passive: true });
+    sc.addEventListener('touchmove', lyOwnScroll, { passive: true });
+    // A press on the scrollbar itself (right of the content).
+    sc.addEventListener('pointerdown', (e) => { if (e.target === sc && e.offsetX > sc.clientWidth) lyOwnScroll(); });
+    $('ly-lines').addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b || !L) return;
+      lyFollowing = true;
+      post({ cmd: 'lyricJump', v: L.v, i: Number(b.dataset.i) });
+    });
+    // One tab stop for the lines; the arrow keys move between them, Enter jumps there.
+    sc.addEventListener('keydown', (e) => {
+      if (['PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key) && e.target === sc) { lyOwnScroll(); return; }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const all = Array.from($('ly-lines').querySelectorAll('button'));
+      const at = all.indexOf(document.activeElement);
+      e.stopPropagation(); // not Home's own arrow keys behind the panel
+      if (at < 0) { lyOwnScroll(); return; }
+      e.preventDefault();
+      lyOwnScroll();
+      const to = all[Math.max(0, Math.min(all.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))];
+      all[at].tabIndex = -1; to.tabIndex = 0; to.focus();
+    });
   }
 
   // ---- sleep timer -------------------------------------------------------------------------
@@ -924,8 +1046,9 @@
   document.querySelectorAll('.heart').forEach((b) => b.addEventListener('click', () => post({ cmd: 'like', svc: b.dataset.svc })));
   $('lp-close').addEventListener('click', closeLikePick);
   $('scrim').addEventListener('pointerdown', () => {
-    if (S && S.likes && S.likes.finder) closeLikePick(); else post({ cmd: 'queuePanel', open: false });
+    if (S && S.likes && S.likes.finder) closeLikePick(); else post({ cmd: S && S.lyrics && S.lyrics.open ? 'lyricsPanel' : 'queuePanel', open: false });
   });
+  wireLyrics();
   $('queue-btn').addEventListener('click', () => post({ cmd: 'queuePanel', open: !(S && S.queue && S.queue.open) }));
   $('q-close').addEventListener('click', () => post({ cmd: 'queuePanel', open: false }));
   $('q-shuffle').addEventListener('click', () => post({ cmd: 'queueShuffle' }));
@@ -959,7 +1082,13 @@
   window.addEventListener('resize', () => { if (!$('like-pick').hidden) placeLikePick(); });
   document.addEventListener('keydown', (e) => {
     if (!$('like-pick').hidden && likePickKeys(e)) return;
-    // Escape inside the queue panel closes it.
+    // Escape inside the side panel closes it.
+    if (e.key === 'Escape' && S && S.lyrics && S.lyrics.open && $('lyrics').contains(document.activeElement)) {
+      e.preventDefault();
+      post({ cmd: 'lyricsPanel', open: false });
+      $('lyrics-btn').focus();
+      return;
+    }
     if (e.key === 'Escape' && S && S.queue && S.queue.open && $('queue').contains(document.activeElement)) {
       e.preventDefault();
       post({ cmd: 'queuePanel', open: false });
@@ -988,6 +1117,7 @@
     update(state) { S = state; render(); },
     search(r) { R = r; renderSearch(); },
     home(h) { H = h; renderHome(); },
+    lyrics(l) { L = l; renderLyrics(); lyFollow(); },
   });
   post({ cmd: 'ready' });
 })();
