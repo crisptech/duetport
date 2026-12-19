@@ -10,7 +10,9 @@
 // playing track's own link), adSkip() (the site's own Skip button, when it is up), play(link)
 // (open a track link and start it), picks() (what the site's home page shows), likeNow() (the
 // playing song's like button: { button, liked }), likeOf(item) (a search result's) and
-// rowAt(el) (the song row `el` is in: { row, link, title, artist, art }, or null).
+// rowAt(el) (the song row `el` is in: { row, link, title, artist, art }, or null). SVC.playing()
+// (whether the page's music plays) and SVC.touchedAt() (the last real click or key) are added here.
+// dropPlay() (another command takes over from a start still being watched).
 (function (CFG, SVC) {
   'use strict';
   if (window.top !== window) return;
@@ -75,11 +77,19 @@
   };
   let lastPlayback = '';
   let lastPlaybackAt = 0;
+  let wasPlaying = false;
+  let lastInput = 0;
+  for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, (e) => { if (e.isTrusted) lastInput = Date.now(); }, true);
   const sendPlayback = (force) => {
     const e = main;
     const p = e ? { playing: !e.paused && !e.ended, t: e.currentTime, d: isFinite(e.duration) ? e.duration : null } : { playing: false, t: null, d: null };
     const key = p.playing + '|' + p.d;
-    if (force || key !== lastPlayback) { lastPlayback = key; lastPlaybackAt = Date.now(); post('playback', p); }
+    if (force || key !== lastPlayback) {
+      // Stopped right after a real click or key in the page: the user paused it, not the site.
+      if (wasPlaying && !p.playing && Date.now() - lastInput < 1500) post('userpause', {});
+      wasPlaying = p.playing;
+      lastPlayback = key; lastPlaybackAt = Date.now(); post('playback', p);
+    }
   };
   const watch = (el) => {
     const i = els.indexOf(el);
@@ -549,7 +559,10 @@
     return false;
   };
   const playing = () => !!(main && !main.paused && !main.ended);
+  SVC.playing = playing;
+  SVC.touchedAt = () => lastInput;
   const cmd = (name, arg) => {
+    if (SVC.dropPlay && /^(pause|toggle|next|previous|pick|openPick)$/.test(name)) SVC.dropPlay();
     switch (name) {
       case 'play': if (!call('play') && main) main.play(); break;
       case 'pause': if (!call('pause') && main) main.pause(); break;

@@ -4,6 +4,16 @@ All notable changes to Duetport are listed here. Versions follow [Semantic Versi
 
 ## Unreleased
 
+## 0.5.1 - 2026-12-19
+
+Spotify songs start again. Spotify changed its web player on 2026-12-19, which broke parts of 0.5.0.
+
+- Fixed: Spotify songs started from Duetport (the queue, "Jump back in", search results) often did not play, or stopped after a second. Spotify now starts a song by itself when its page opens, so Duetport's own press on Play came on top of it. Duetport now presses Play only when Spotify has not started the song after 4 seconds, and never a button that would pause. Tried on the real site (muted) with 20 queued songs each: 20 of 20 played on, against 10 of 20 with 0.5.0 (first song after launch 5 of 5 against 0 of 5, after a YouTube Music song 10 of 10 against 5 of 10, after another Spotify song 5 of 5 with both). Songs began after a median 1.9 s, at most 5.1 s.
+- Fixed: for the song playing in Spotify, the green heart and the **+** in the dock and the mini player did nothing, and new Spotify songs were missing from "Jump back in". Spotify had renamed that part of its page and taken the song's link out of it.
+- A queued song that stops by itself in its first 5 seconds gets Play pressed again, at most twice, and never after you paused it. A Spotify song that has not started after 9 seconds, for example because Spotify was still loading, is asked for once more.
+
+120 unit tests and 112 built-in self-test checks pass (0.5.0: 119 and 105). Installer 1.92 MB, as before.
+
 ## 0.5.0 - 2026-12-18
 
 One queue for both services, a sleep timer and song pop-ups.

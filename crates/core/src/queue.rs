@@ -26,6 +26,12 @@ pub const MAX_ITEMS: usize = 200;
 pub const RETRY_MS: u64 = 6_000;
 /// ...and skipped after this long.
 pub const GIVE_UP_MS: u64 = 20_000;
+/// A queued song that stops by itself this soon after it started gets play pressed again...
+pub const SETTLE_MS: u64 = 5_000;
+/// ...once it has been stopped this long (a start can report plays, stops, plays)...
+pub const RESUME_AFTER_MS: u64 = 700;
+/// ...at most this often.
+pub const MAX_RESUMES: u8 = 2;
 /// A track change this close to the old song's end is the site's own next song (the hold
 /// missed it), not the user picking another one.
 pub const END_SLACK_S: f64 = 3.0;
@@ -69,6 +75,13 @@ pub struct Now {
     retried: bool,
     /// The track its service had before the start, to tell the new one from it.
     before: Option<(String, String)>,
+    /// When it last began to play, when it was then seen stopped, and how often play was pressed
+    /// again for it.
+    playing_ms: u64,
+    stopped_ms: Option<u64>,
+    resumes: u8,
+    /// The user paused: it stays paused.
+    user_paused: bool,
 }
 
 /// What the app does for the queue.
@@ -76,6 +89,8 @@ pub struct Now {
 pub enum Action {
     /// Open this link in its service the site's own way (it starts playing).
     Open { svc: Svc, link: String },
+    /// Press play in this service (its queued song stopped by itself just after it started).
+    Play(Svc),
     /// Pause this service (the site went on to a song of its own past a missed hold).
     Pause(Svc),
     /// Something the panel shows changed.
@@ -164,6 +179,13 @@ impl Queue {
         !self.items.is_empty() && !self.stopped
     }
 
+    /// The user paused this service: its queued song is not started again by itself.
+    pub fn user_paused(&mut self, svc: Svc) {
+        if let Some(n) = self.now.as_mut().filter(|n| n.item.svc == svc) {
+            n.user_paused = true;
+        }
+    }
+
     /// Playback stopped for good (the sleep timer paused it): a start in progress is dropped,
     /// so nothing starts later by itself. The waiting songs stay.
     pub fn rest(&mut self) -> Vec<Action> {
@@ -243,7 +265,7 @@ impl Queue {
         let before = player.get(item.svc).meta.as_ref().map(key);
         let link = item.link.clone();
         let svc = item.svc;
-        self.now = Some(Now { item, phase: Phase::Starting, since_ms: now_ms, retried: false, before });
+        self.now = Some(Now { item, phase: Phase::Starting, since_ms: now_ms, retried: false, before, playing_ms: now_ms, stopped_ms: None, resumes: 0, user_paused: false });
         self.stopped = false;
         let mut fx = self.changed();
         fx.push(Action::Open { svc, link });
@@ -314,6 +336,7 @@ impl Queue {
                 && (same_song(&n.item, t) || n.before.as_ref() != Some(&key(t)))
             {
                 n.phase = Phase::Playing;
+                n.playing_ms = now_ms;
                 self.failed = 0;
                 self.note = None;
                 fx.push(Action::Changed);
@@ -337,6 +360,26 @@ impl Queue {
                 } else if waited >= RETRY_MS && !n.retried && !s.playing {
                     n.retried = true;
                     fx.push(Action::Open { svc: n.item.svc, link: n.item.link.clone() });
+                }
+            }
+        }
+        // It started and stopped again by itself: press play once more.
+        if let Some(n) = &mut self.now
+            && n.phase == Phase::Playing
+            && !n.user_paused
+        {
+            let svc = n.item.svc;
+            if player.get(svc).playing {
+                if n.stopped_ms.take().is_some() && n.resumes > 0 {
+                    n.playing_ms = now_ms;
+                }
+            } else if player.owner() == Some(svc) && !player.in_ad(svc) {
+                let at = *n.stopped_ms.get_or_insert(now_ms);
+                if n.resumes < MAX_RESUMES && at.saturating_sub(n.playing_ms) <= SETTLE_MS && now_ms.saturating_sub(at) >= RESUME_AFTER_MS {
+                    n.resumes += 1;
+                    n.playing_ms = now_ms;
+                    n.stopped_ms = None;
+                    fx.push(Action::Play(svc));
                 }
             }
         }
@@ -580,6 +623,50 @@ mod tests {
         let id = q.items()[0].id;
         assert_eq!(opens(&q.play_now(id, &p, 50_000)), [(Svc::Spotify, "/track/spot000002".into())]);
         assert!(!q.stopped());
+    }
+
+    #[test]
+    fn a_song_that_stops_by_itself_at_its_start_gets_play_pressed_again() {
+        let started = || {
+            let mut p = Player::new(Svc::Ytm, false);
+            let mut q = three();
+            q.next(&p, 0);
+            plays(&mut p, Svc::Spotify, "S1", None, 0.0, 180.0, 1000);
+            q.tick(&p, 1000);
+            assert_eq!(q.now().map(|n| n.phase), Some(Phase::Playing));
+            (p, q)
+        };
+        let stop = |p: &mut Player, ms| { p.page(Svc::Spotify, PageMsg::Playback { playing: false, t: Some(1.5), d: Some(180.0) }, ms); };
+        let go = |p: &mut Player, ms| { p.page(Svc::Spotify, PageMsg::Playback { playing: true, t: Some(1.5), d: Some(180.0) }, ms); };
+        let play = [Action::Play(Svc::Spotify)];
+        let (mut p, mut q) = started();
+        stop(&mut p, 2500);
+        assert!(q.tick(&p, 2500).is_empty(), "a blip at the start is waited out");
+        assert_eq!(q.tick(&p, 2500 + RESUME_AFTER_MS), play);
+        go(&mut p, 3500);
+        assert!(q.tick(&p, 3500).is_empty());
+        stop(&mut p, 4000);
+        q.tick(&p, 4000);
+        assert_eq!(q.tick(&p, 5000), play, "a second time");
+        stop(&mut p, 5200);
+        q.tick(&p, 5200);
+        assert!(q.tick(&p, 9000).is_empty(), "not a third");
+        // Later stops, and the user's own pause, are left alone.
+        let (mut p, mut q) = started();
+        stop(&mut p, 1000 + SETTLE_MS + 500);
+        q.tick(&p, 1000 + SETTLE_MS + 500);
+        assert!(q.tick(&p, 20_000).is_empty());
+        let (mut p, mut q) = started();
+        q.user_paused(Svc::Spotify);
+        stop(&mut p, 2500);
+        q.tick(&p, 2500);
+        assert!(q.tick(&p, 5000).is_empty());
+        // The user started the other service: that one owns the bar now.
+        let (mut p, mut q) = started();
+        plays(&mut p, Svc::Ytm, "Mine", None, 0.0, 200.0, 2000);
+        stop(&mut p, 2100);
+        q.tick(&p, 2100);
+        assert!(!q.tick(&p, 4000).contains(&Action::Play(Svc::Spotify)));
     }
 
     #[test]

@@ -41,13 +41,14 @@
   let inAd = false;
   let adTimer = 0;
   // The playing item's id, as each site exposes it: YouTube Music's player element answers
-  // getVideoData(); Spotify's now-playing bar links the album, highlighting the track.
+  // getVideoData(); Spotify's now-playing bar holds it in the data it is drawn from.
   let playingId = tracks[0].id;
   const player = document.createElement('div');
   player.id = 'movie_player';
   player.getVideoData = () => ({ video_id: playingId });
   const npw = document.createElement('div');
-  npw.setAttribute('data-testid', 'now-playing-widget');
+  // Renamed by Spotify on 2026-12-19 (was now-playing-widget).
+  npw.setAttribute('data-testid', 'now-playing-widget-v2');
   const npLink = document.createElement('a');
   npLink.setAttribute('data-testid', 'context-item-link');
   npw.appendChild(npLink);
@@ -109,7 +110,9 @@
     $('title').textContent = m.title; $('artist').textContent = m.artist;
     $('art').src = m.art || 'art-ad.svg';
     playingId = m.id || 'fixtureads';
-    npLink.setAttribute('href', '/album/fixturealbum?highlight=spotify:track:' + playingId);
+    // The bar links the album only; the track's address is in the data it is drawn from.
+    npLink.setAttribute('href', '/album/fixturealbum');
+    npw.__reactProps$fixture = { children: [null, { props: { uri: (m.title === 'Advertisement' ? 'spotify:ad:' : 'spotify:track:') + playingId } }] };
     npLink.textContent = m.title;
     // No like button during an ad, as on the sites.
     if (m.artist === 'Example Advertiser' || m.title === 'Advertisement') { playerBar.replaceChildren(); const b = npw.querySelector('button[aria-checked]'); if (b) b.remove(); } else showLike(m.title);
@@ -334,11 +337,40 @@
     setPage('home');
   };
   // Spotify's track page: the track and its own Play button in the action bar.
+  // Since 2026-12-19 the site starts the track by itself (autoplay_ok=1 in the address, music
+  // about a second later). Play pressed before that asks twice: the button then reads Pause while
+  // nothing plays. "fxquiet..." ids are not started by the site, only by the button; "fxstops..."
+  // ids stop by themselves once, a second in. "fxlate..." ids take nothing the first time they are
+  // opened, as a page that is still loading.
+  let selfStart = 0;
+  let presses = 0;
+  const stoppedOnce = new Set();
+  const openedOnce = new Set();
+  let deaf = false;
+  const trackButton = (id) => results.querySelector('button[data-track="' + id + '"]');
+  const startTrack = (id) => {
+    const b = trackButton(id);
+    if (b) b.setAttribute('aria-label', 'Pause');
+    playLink(id);
+    if (/^fxstops/.test(id) && !stoppedOnce.has(id)) { stoppedOnce.add(id); setTimeout(() => audio.pause(), 1000); }
+  };
+  const pressTrack = (id) => {
+    presses++;
+    if (deaf) return;
+    const b = trackButton(id);
+    if (b.getAttribute('aria-label') === 'Pause') { audio.pause(); b.setAttribute('aria-label', 'Play'); return; }
+    if (selfStart) { clearTimeout(selfStart); selfStart = 0; b.setAttribute('aria-label', 'Pause'); return; }
+    startTrack(id);
+  };
   const renderTrackPage = (id) => {
     results.replaceChildren(el('h2', {}, 'A track page'), el('div', { 'data-testid': 'action-bar-row' }, null, [
-      el('button', { 'data-testid': 'play-button', 'data-track': id }, 'Play'),
+      el('button', { 'data-testid': 'play-button', 'data-track': id, 'aria-label': 'Play' }, 'Play'),
     ]));
     setPage('track');
+    clearTimeout(selfStart); selfStart = 0;
+    deaf = /^fxlate/.test(id) && !openedOnce.has(id);
+    openedOnce.add(id);
+    if (!deaf && !/^fxquiet/.test(id)) selfStart = setTimeout(() => { selfStart = 0; startTrack(id); }, 1000);
   };
 
   if (svc === 'ytm') {
@@ -366,7 +398,7 @@
   } else {
     window.addEventListener('popstate', () => {
       const tr = /^\/track\/(\w+)$/.exec(location.pathname);
-      if (tr) { const at = location.pathname; setTimeout(() => { if (location.pathname === at) renderTrackPage(tr[1]); }, 300); return; }
+      if (tr) { history.replaceState({}, '', location.pathname + '?autoplay_ok=1'); const at = location.pathname; setTimeout(() => { if (location.pathname === at) renderTrackPage(tr[1]); }, 300); return; }
       const m = /^\/search\/(.+)$/.exec(location.pathname);
       // Back on the home address: home again, as the site does.
       if (!m) { if (location.pathname === '/') renderHome(); return; }
@@ -381,7 +413,7 @@
   // The sites' own links and play buttons: songs play, anything else "opens its page" in place.
   results.addEventListener('click', (e) => {
     const tb = e.target.closest('button[data-track]');
-    if (tb) { playLink(tb.getAttribute('data-track')); return; }
+    if (tb) { pressTrack(tb.getAttribute('data-track')); return; }
     const b = e.target.closest('button[data-title]');
     if (b) { playTitle(b.getAttribute('data-title')); return; }
     const a = e.target.closest('a[href]');
@@ -397,7 +429,7 @@
     results.replaceChildren(el('h2', {}, 'A ' + kind + ' page'));
   });
 
-  window.__fixture = Object.freeze({ ad, state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches, skipped, liked: Array.from(liked), dialogs }) });
+  window.__fixture = Object.freeze({ ad, state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches, skipped, presses, liked: Array.from(liked), dialogs }) });
   // A watch address plays that track at once, like the real site; the home address shows home.
   const watching = location.pathname === '/watch' && tracks.findIndex((x) => x.id === new URLSearchParams(location.search).get('v'));
   if (watching !== false && watching >= 0) { load(watching, true); setPage('watch'); } else {

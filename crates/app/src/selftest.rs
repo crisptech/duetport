@@ -189,6 +189,9 @@ const LIKE_LIST_PROBE: &str = "[!document.getElementById('like-pick').hidden, do
 /// A stand-in's liked songs and how often its "Add to playlist" dialog was opened.
 const FIXTURE_LIKES_PROBE: &str = "[window.__fixture.state().liked, window.__fixture.state().dialogs]";
 
+/// How often a track page's Play button was pressed in the stand-in Spotify.
+const PRESSES_PROBE: &str = "window.__fixture.state().presses";
+
 /// The stand-in liked `want` and never opened its dialog.
 fn fixture_liked(c: &Ctx, key: &str, want: &str) -> bool {
     let v: serde_json::Value = serde_json::from_str(c.scripts.get(key).map(String::as_str).unwrap_or("null")).unwrap_or_default();
@@ -1319,6 +1322,75 @@ fn steps() -> Vec<Step> {
                 let want = [(Svc::Ytm, "inpage song one".to_string()), (Svc::Spotify, "inpage top song".to_string())];
                 ok_if(added.len() == 2 && want.iter().all(|w| added.contains(w)), || format!("added {added:?}"))
             },
+        },
+        Step {
+            name: "a Spotify song asked for while the page is not ready is asked for once more",
+            timeout_ms: 16_000,
+            action: |a, t, _| a.handle(FrameCmd::Replay { svc: Svc::Spotify, link: "/track/fxlateone".into() }, false, t),
+            check: |a, _, _| ok_if(playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "Song fxlateone", || both(a)),
+        },
+        Step {
+            name: "a list with songs Spotify does not start by itself",
+            timeout_ms: 10_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::QueueClear, false, t);
+                a.handle(FrameCmd::Search("quiet".into()), false, t);
+            },
+            check: |a, _, _| ok_if(a.queue.items().is_empty() && hits(a, Svc::Spotify).iter().any(|h| h.title == "quiet song one"), || sides(a)),
+        },
+        Step {
+            name: "a Spotify song the site does not start by itself gets its Play button pressed, once",
+            timeout_ms: 9_000,
+            action: |a, t, c| {
+                eval_into(a.view(Svc::Spotify), a, "presses0", PRESSES_PROBE);
+                queue_hit(a, t, Svc::Spotify, 1);
+                if let Some(id) = a.queue.items().first().map(|i| i.id) {
+                    a.handle(FrameCmd::QueuePlay(id), false, t);
+                }
+                c.scripts.remove("presses");
+            },
+            check: |a, c, ms| {
+                ok_if(playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "quiet song one", || both(a))?;
+                let want = c.scripts.get("presses0").and_then(|s| s.parse::<u32>().ok()).map_or(String::new(), |n| (n + 1).to_string());
+                probe_until(a.view(Svc::Spotify), a, c, ms, "presses", PRESSES_PROBE, &want)
+            },
+        },
+        Step {
+            name: "a list with a song that stops by itself at its start",
+            timeout_ms: 10_000,
+            action: |a, t, _| a.handle(FrameCmd::Search("stops".into()), false, t),
+            check: |a, _, _| ok_if(hits(a, Svc::Spotify).iter().any(|h| h.title == "stops song one"), || sides(a)),
+        },
+        Step {
+            name: "a queued song that stops by itself just after its start plays on",
+            timeout_ms: 12_000,
+            action: |a, t, _| {
+                queue_hit(a, t, Svc::Spotify, 1);
+                if let Some(id) = a.queue.items().first().map(|i| i.id) {
+                    a.handle(FrameCmd::QueuePlay(id), false, t);
+                }
+            },
+            check: |a, _, _| {
+                let pos = a.player.position_now(Svc::Spotify, a.now_ms()).unwrap_or(0.0);
+                ok_if(playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "stops song one" && pos > 2.5, || format!("{} at {pos:.1} s", both(a)))
+            },
+        },
+        Step {
+            name: "another queued song starts",
+            timeout_ms: 9_000,
+            action: |a, t, _| {
+                queue_hit(a, t, Svc::Spotify, 2);
+                if let Some(id) = a.queue.items().first().map(|i| i.id) {
+                    a.handle(FrameCmd::QueuePlay(id), false, t);
+                }
+            },
+            check: |a, _, _| ok_if(playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "stops song two", || both(a)),
+        },
+        Step {
+            name: "paused by the user right after its start, it stays paused",
+            timeout_ms: 5_000,
+            action: |a, t, _| a.handle(FrameCmd::Pause(Some(Svc::Spotify)), false, t),
+            check: |a, _, ms| ok_if(ms >= 3_000 && !playing(a, Svc::Spotify), || both(a)),
         },
         Step {
             name: "Clear empties the queue, on disk too; the panel closes",

@@ -640,6 +640,10 @@ impl App {
                     log(format!("queue: start a song in {} ({} waiting)", svc.key(), self.queue.items().len()));
                     self.page_cmd(svc, "open", Some(json!({ "link": link })));
                 }
+                queue::Action::Play(s) => {
+                    log(format!("queue: {} stopped just after the start; pressing play again", s.key()));
+                    self.page_cmd(s, "play", None);
+                }
                 queue::Action::Pause(s) => {
                     log(format!("queue: {} went on past the song's end; pausing it", s.key()));
                     self.page_cmd(s, "pause", None);
@@ -791,6 +795,9 @@ impl App {
         let target = self.player.target(explicit);
         let cmd = if cmd == "toggle" { self.player.toggle_cmd(target) } else { cmd };
         log(format!("media {cmd} -> {}", target.key()));
+        if cmd == "pause" {
+            self.queue.user_paused(target);
+        }
         self.page_cmd(target, cmd, None);
     }
 
@@ -874,6 +881,7 @@ impl App {
                 return self.on_ended(svc);
             }
             PageMsg::QueueAdd { link, title, artist, art } => return self.queue_add(NewItem { svc, link, title, artist, art }, "its page"),
+            PageMsg::UserPause => return self.queue.user_paused(svc),
             PageMsg::SearchKey => {
                 self.show_main();
                 return self.set_home_open(true);

@@ -1,6 +1,6 @@
 [package]
 name = "duetport"
-version = "0.5.0"
+version = "0.5.1"
 description = "Duetport: YouTube Music and Spotify's web player in one window"
 publish = false
 edition.workspace = true

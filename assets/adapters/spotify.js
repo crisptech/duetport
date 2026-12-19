@@ -51,19 +51,84 @@
     }
     hovered.clear();
   };
+  // The now-playing bar's song (renamed by Spotify on 2026-12-19).
+  const WIDGET = '[data-testid="now-playing-widget"], [data-testid="now-playing-widget-v2"]';
+  // Since the rename the bar links only the album and the artist. The track's own address is in the
+  // data the page draws the bar from (read only).
+  const barTrack = () => {
+    const w = document.querySelector(WIDGET);
+    const key = w && Object.keys(w).find((k) => k.startsWith('__reactProps$'));
+    const kids = key && w[key] && w[key].children;
+    for (const c of Array.isArray(kids) ? kids.flat() : [kids]) {
+      const m = /^spotify:(track|episode):([A-Za-z0-9]{6,40})$/.exec((c && c.props && c.props.uri) || '');
+      if (m) return '/' + m[1] + '/' + m[2];
+    }
+    return null;
+  };
+  const songNow = () => { const m = navigator.mediaSession && navigator.mediaSession.metadata; return m ? m.title + '|' + m.artist : ''; };
+  // The button would pause: it says so, or it says the same as the player bar's does while music plays.
+  const pauses = (b, playing) => {
+    const label = t(b.getAttribute('aria-label'));
+    const bar = document.querySelector('[data-testid="control-button-playpause"]');
+    return /^pause\b/i.test(label) || !!(playing && label && bar && t(bar.getAttribute('aria-label')) === label);
+  };
+  // How long Spotify gets to start a track page by itself before its Play button is pressed.
+  const SELF_START_MS = 4000;
   let playTimer = 0;
   let playSeq = 0;
+  let wentAt = 0;
+  let dropped = 0;
+  // Nothing plays this long after a start: the page was not ready for it (seen when Spotify was
+  // still loading). Asked for once more, later than the queue's own retry (6 s).
+  const AGAIN_MS = 9000;
+  const playing = () => !!(self.playing && self.playing());
+  const open = (link, again) => {
+    if (!TRACK.test(link)) return;
+    const sel = 'main [data-testid="action-bar-row"] [data-testid="play-button"]';
+    const moved = location.pathname !== link;
+    const old = moved ? document.querySelector(sel) : null;
+    const before = songNow();
+    const was = playing();
+    const me = ++playSeq;
+    const t0 = Date.now();
+    if (moved) { go(link); wentAt = t0; }
+    clearInterval(playTimer);
+    // The site may still be starting it from a moment ago.
+    let starts = !moved && t0 - wentAt < SELF_START_MS;
+    let asked = false;
+    playTimer = setInterval(() => {
+      const waited = Date.now() - t0;
+      const on = playing() && (!was || songNow() !== before || barTrack() === link);
+      if (!asked) {
+        const b = location.pathname === link && document.querySelector(sel);
+        if (b && (b !== old || waited > 1200)) {
+          if (moved && new URLSearchParams(location.search).get('autoplay_ok') === '1') starts = true;
+          if (dropped !== me && !pauses(b, playing()) && !on) {
+            if (starts && waited < SELF_START_MS) return;
+            b.click();
+          }
+          asked = true;
+          if (moved) setTimeout(() => { if (playSeq === me && location.pathname === link) history.back(); }, 1500);
+        }
+      }
+      if (asked && (on || dropped === me)) { clearInterval(playTimer); return; }
+      if (waited < AGAIN_MS) return;
+      clearInterval(playTimer);
+      // Not when the user has been busy in the page since.
+      if (again && dropped !== me && !(self.touchedAt && self.touchedAt() > t0)) open(link, false);
+    }, 250);
+  };
 
-  return {
+  const self = {
     adHint() {
       return !!document.querySelector('[data-testid="context-item-info-ad-title"], [data-testid="ad-link"], [data-testid="advertisement"]');
     },
     // Spotify offers no Skip button on free-tier ads, so there is never one to press.
     adSkip() { return null; },
-    // The playing track from the now-playing bar: its own track link, or the album link that
-    // highlights it (`/album/..?highlight=spotify:track:<id>`).
+    // The playing track from the now-playing bar: its own track link, the album link that
+    // highlights it (`/album/..?highlight=spotify:track:<id>`), or the bar's own data.
     link() {
-      const bar = document.querySelector('[data-testid="now-playing-widget"]') || document.querySelector('footer') || document;
+      const bar = document.querySelector(WIDGET) || document.querySelector('footer') || document;
       for (const a of bar.querySelectorAll('a[href]')) {
         const href = a.getAttribute('href') || '';
         const path = href.split('?')[0];
@@ -71,10 +136,10 @@
         const m = /[?&]highlight=spotify:(track|episode):([A-Za-z0-9]{6,40})/.exec(href);
         if (m) return '/' + m[1] + '/' + m[2];
       }
-      return null;
+      return barTrack();
     },
     likeNow() {
-      return likeIn(document.querySelector('[data-testid="now-playing-widget"]'));
+      return likeIn(document.querySelector(WIDGET));
     },
     // The row may have been redrawn since it was listed: find it again by its link.
     likeOf(it) {
@@ -94,24 +159,14 @@
     // the new one a moment later), and pressing it would start the previous track: a button is
     // taken once it is a new one, or after 1.2 s in case the page reuses it. A step back still
     // pending from an earlier start is dropped.
-    play(link) {
-      if (!TRACK.test(link)) return;
-      const sel = 'main [data-testid="action-bar-row"] [data-testid="play-button"]';
-      const moved = location.pathname !== link;
-      const old = moved ? document.querySelector(sel) : null;
-      const me = ++playSeq;
-      if (moved) go(link);
-      clearInterval(playTimer);
-      const t0 = Date.now();
-      playTimer = setInterval(() => {
-        const b = location.pathname === link && document.querySelector(sel);
-        if (b && (b !== old || Date.now() - t0 > 1200)) {
-          clearInterval(playTimer);
-          b.click();
-          if (moved) setTimeout(() => { if (playSeq === me && location.pathname === link) history.back(); }, 1500);
-        } else if (Date.now() - t0 > 10000) clearInterval(playTimer);
-      }, 250);
-    },
+    // Since 2026-12-19 Spotify starts the track by itself (it adds autoplay_ok=1 to the address):
+    // pressing Play as well asks twice, and the player then often hangs at 0:00 or stops after a
+    // second. So the button is pressed only when the site does not start it, and never when
+    // pressing it would pause.
+    play(link) { open(link, true); },
+    // Another command, or the user, took over: a start still in progress presses nothing more
+    // and is not asked for again (the page still goes back to where it was).
+    dropPlay() { dropped = playSeq; },
     // Home's shelves: cards in the page's order, read only while on the home page.
     picks() {
       if (location.pathname !== '/') return [];
@@ -214,4 +269,5 @@
       if (it.href && ENTITY.test(it.href)) go(it.href);
     },
   };
+  return self;
 })()

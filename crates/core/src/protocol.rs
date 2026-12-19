@@ -35,6 +35,8 @@ pub enum PageMsg {
     /// From the page's main media element (not mediaSession.playbackState, which Spotify never
     /// sets). `t`/`d` in seconds when known.
     Playback { playing: bool, t: Option<f64>, d: Option<f64> },
+    /// The user paused in the page itself (a real click or key came just before the stop).
+    UserPause,
     /// The adapter's service-specific "an ad is on" hint.
     AdHint(bool),
     /// The service itself offers to skip the ad now (its own Skip button is up).
@@ -267,6 +269,7 @@ pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
                 .unwrap_or_default(),
         ),
         "playback" => PageMsg::Playback { playing: data["playing"].as_bool()?, t: num(&data["t"]), d: num(&data["d"]) },
+        "userpause" => PageMsg::UserPause,
         "ad" => PageMsg::AdHint(data["active"].as_bool()?),
         "adskip" => PageMsg::AdSkippable(data["skippable"].as_bool()?),
         "picks" => PageMsg::Picks { v: u32::try_from(data["v"].as_u64()?).ok()?, items: parse_items(svc, &data["items"], MAX_PICKS)? },
