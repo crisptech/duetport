@@ -219,7 +219,7 @@
   ms.setActionHandler('nexttrack', () => { if (!inAd) load(i + 1, true); });
   ms.setActionHandler('previoustrack', () => { if (!inAd) load(i - 1, true); });
   // Like the real sites: YouTube Music's page takes seeks, Spotify's clears its seek handlers.
-  if (svc === 'ytm') ms.setActionHandler('seekto', (d) => { if (!inAd) audio.currentTime = d.seekTime; });
+  if (svc === 'ytm') ms.setActionHandler('seekto', (d) => { audio.currentTime = d.seekTime; }); // also in an ad: Duetport must not ask
 
   // Fake ad: pauses the song, plays an ad-shaped item for `seconds`, then resumes the song.
   // `skippable` (YouTube Music only): a Skip button shows after 1.5 s, like YouTube's own, and

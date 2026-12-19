@@ -4,6 +4,15 @@ All notable changes to Duetport are listed here. Versions follow [Semantic Versi
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-19
+
+Jump within Spotify songs.
+
+- The dock's progress bar now moves Spotify songs too: drag it, click on it, or use Left and Right for 5 seconds. Before, it only worked for YouTube Music. Duetport moves Spotify's own position slider, so it works while Spotify is paused or not on screen as well. Tried on the real site (muted): 20 of 20 jumps landed within 0.2 s of the chosen place and the song went on from there (or stayed paused). Spotify takes 0.5 to 0.7 s to get there.
+- During an ad the progress bar only shows progress, in both services. For YouTube Music it could be dragged during an ad before.
+
+129 unit tests and 141 built-in self-test checks pass (0.6.0: 129 and 134). Startup, idle CPU and memory are unchanged against 0.6.0 (median of 7 interleaved runs on the built-in test pages: window ready in 440 ms against 454, 0.01% CPU with both, 283 MB private memory against 293). Installer 1.94 MB, as before.
+
 ## 0.6.0 - 2026-12-19
 
 Lyrics of the song playing, next to the page.

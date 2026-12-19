@@ -927,6 +927,7 @@
     $('progress').classList.toggle('nolen', !!np && !d);
     $('dur').textContent = d ? fmt(d) : np ? '' : '0:00';
     seek.disabled = !(np && np.canSeek && d);
+    if (seek.disabled) seeking = false; // an ad began during a drag
     if (seeking) return;
     $('pos').textContent = fmt(p);
     const v = p != null && d ? Math.min(1000, Math.round((p / d) * 1000)) : 0;

@@ -415,12 +415,25 @@ fn steps() -> Vec<Step> {
             },
         },
         Step {
-            name: "Spotify's page takes no seeks, so the position bar is not offered for it",
-            timeout_ms: 3_000,
-            action: |a, _, _| eval_into(&a.frame, a, "seekoff", SEEK_UI_PROBE),
+            name: "the dock's position bar moves Spotify's song to 0:17, between the steps of its slider",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("seek");
+                eval_into(&a.frame, a, "seekoff", SEEK_UI_PROBE);
+            },
             check: |a, c, ms| {
-                ok_if(a.player.now_playing(a.now_ms()).is_some_and(|n| !n.can_seek), || "offered".into())?;
-                probe_until(&a.frame, a, c, ms, "seekoff", SEEK_UI_PROBE, "true")
+                ok_if(a.player.now_playing(a.now_ms()).is_some_and(|n| n.can_seek), || "not offered".into())?;
+                probe_until(&a.frame, a, c, ms, "seekoff", SEEK_UI_PROBE, "false")?;
+                let got = c.scripts.get("seek").and_then(|v| v.parse::<f64>().ok());
+                if got.is_none() {
+                    // As a drag does it: input, then change. 567 of 1000 in 30 s is 17.01 s.
+                    let _ = a.frame.evaluate_script("(function(){var s=document.getElementById('seek');if(s.dataset.t)return;s.dataset.t=1;s.value=567;s.dispatchEvent(new Event('input',{bubbles:true}));s.dispatchEvent(new Event('change',{bubbles:true}))})()");
+                }
+                let there = got.is_some_and(|t| (17.0..20.0).contains(&t));
+                if !there && ms % 400 < 200 {
+                    eval_into(a.view(Svc::Spotify), a, "seek", SEEK_PROBE);
+                }
+                ok_if(there && playing(a, Svc::Spotify), || format!("page at {got:?} s"))
             },
         },
         Step {
@@ -428,6 +441,37 @@ fn steps() -> Vec<Step> {
             timeout_ms: 5_000,
             action: |a, _, _| a.on_smtc("pause"),
             check: |a, _, _| ok_if(!a.player.get(Svc::Spotify).playing && !a.player.get(Svc::Ytm).playing, || "still playing".into()),
+        },
+        Step {
+            name: "a paused Spotify song takes a jump and stays paused",
+            timeout_ms: 4_000,
+            action: |a, t, c| {
+                c.scripts.remove("seek");
+                a.handle(FrameCmd::Seek(8.3), false, t);
+            },
+            check: |a, c, ms| {
+                ok_if(ms >= 1_200, || "waiting".into())?;
+                probe_until(a.view(Svc::Spotify), a, c, ms, "seek", "[document.querySelector('audio').currentTime, document.querySelector('audio').paused]", "[8.3,true]")?;
+                ok_if(!playing(a, Svc::Spotify), || "playing".into())
+            },
+        },
+        Step {
+            name: "without Spotify's slider the position bar only shows progress",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("seekoff");
+                let _ = a.view(Svc::Spotify).evaluate_script("document.querySelector('[data-testid=playback-progressbar] input').disabled = true");
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "seekoff", SEEK_UI_PROBE, "true"),
+        },
+        Step {
+            name: "and takes jumps again once the slider is back",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("seekoff");
+                let _ = a.view(Svc::Spotify).evaluate_script("document.querySelector('[data-testid=playback-progressbar] input').disabled = false");
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "seekoff", SEEK_UI_PROBE, "false"),
         },
         Step {
             name: "media key play resumes it",
@@ -518,6 +562,26 @@ fn steps() -> Vec<Step> {
             },
         },
         Step {
+            name: "Spotify ad: the position bar is off, and a jump sent anyway does not shorten it",
+            timeout_ms: 6_000,
+            action: |a, _, c| {
+                c.scripts.remove("seekoff");
+                fixture_ad(a, Svc::Spotify, 5);
+                let _ = a.view(Svc::Spotify).evaluate_script("setTimeout(function(){window.__duetport.cmd('seek',{t:4.5})},700)");
+            },
+            check: |a, c, ms| {
+                ok_if(ms >= 2_500, || "waiting".into())?;
+                ok_if(a.player.in_ad(Svc::Spotify) && a.player.now_playing(a.now_ms()).is_some_and(|n| !n.can_seek), || "the ad is over, or jumps are offered".into())?;
+                probe_until(&a.frame, a, c, ms, "seekoff", SEEK_UI_PROBE, "true")
+            },
+        },
+        Step {
+            name: "Spotify: after the ad the bar takes jumps again",
+            timeout_ms: 7_000,
+            action: nothing,
+            check: |a, _, _| ok_if(!a.player.in_ad(Svc::Spotify) && playing(a, Svc::Spotify) && a.player.now_playing(a.now_ms()).is_some_and(|n| n.can_seek), || both(a)),
+        },
+        Step {
             name: "ad-mute on: a Spotify ad is muted, YouTube Music untouched",
             timeout_ms: 5_000,
             action: |a, _, _| {
@@ -554,6 +618,26 @@ fn steps() -> Vec<Step> {
             timeout_ms: 8_000,
             action: nothing,
             check: |a, _, _| ok_if(!a.player.in_ad(Svc::Ytm) && !muted(a, Svc::Ytm) && a.player.get(Svc::Ytm).playing, || format!("in_ad={} muted={}", a.player.in_ad(Svc::Ytm), muted(a, Svc::Ytm))),
+        },
+        Step {
+            name: "YouTube Music ad: the position bar is off, and a jump sent anyway does not shorten it",
+            timeout_ms: 6_000,
+            action: |a, _, c| {
+                c.scripts.remove("seekoff");
+                fixture_ad(a, Svc::Ytm, 5);
+                let _ = a.view(Svc::Ytm).evaluate_script("setTimeout(function(){window.__duetport.cmd('seek',{t:4.5})},700)");
+            },
+            check: |a, c, ms| {
+                ok_if(ms >= 2_500, || "waiting".into())?;
+                ok_if(a.player.in_ad(Svc::Ytm) && a.player.now_playing(a.now_ms()).is_some_and(|n| !n.can_seek), || "the ad is over, or jumps are offered".into())?;
+                probe_until(&a.frame, a, c, ms, "seekoff", SEEK_UI_PROBE, "true")
+            },
+        },
+        Step {
+            name: "YouTube Music: after the ad the bar takes jumps again",
+            timeout_ms: 7_000,
+            action: nothing,
+            check: |a, _, _| ok_if(!a.player.in_ad(Svc::Ytm) && playing(a, Svc::Ytm) && a.player.now_playing(a.now_ms()).is_some_and(|n| n.can_seek), || both(a)),
         },
         Step {
             name: "a skippable YouTube Music ad: no Skip ad during its countdown",
@@ -1270,9 +1354,9 @@ fn steps() -> Vec<Step> {
             check: |a, c, ms| probe_until(a.view(Svc::Spotify), a, c, ms, "where", "location.pathname.indexOf('/track/') < 0 && location.search.indexOf('autoplay_ok') < 0", "true"),
         },
         Step {
-            name: "when that song ends, the queue goes on",
+            name: "the position bar moved close to that song's end: the queue goes on after it",
             timeout_ms: 8_000,
-            action: |a, _, _| near_end(a, Svc::Spotify),
+            action: |a, t, _| a.handle(FrameCmd::Seek(27.5), false, t),
             check: |a, _, _| ok_if(playing(a, Svc::Ytm) && title(a, Svc::Ytm) == "queue top song" && !playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "Fixture Two", || both(a)),
         },
         Step {

@@ -150,6 +150,18 @@
       }
       return barTrack();
     },
+    // Spotify offers no seek handler; the player bar's own position slider takes a jump (in ms, its
+    // steps of 5 s set aside for a moment), also while paused or hidden (20 of 20, 2026-12-19).
+    slider() { return document.querySelector('[data-testid="playback-progressbar"] input[type="range"]'); },
+    canSeek() { const b = this.slider(); return !!b && !b.disabled; },
+    seek(secs) {
+      const bar = this.slider();
+      const step = bar.step;
+      bar.step = '1';
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(bar, String(Math.round(secs * 1000)));
+      for (const e of ['input', 'change']) bar.dispatchEvent(new Event(e, { bubbles: true }));
+      bar.step = step;
+    },
     // The player bar's Lyrics button opens them in the side panel, with no change of address (seen
     // 2026-12-19, signed in only). It is off for a song without lyrics. Each line's start time is in
     // the data the page draws it from.
@@ -194,17 +206,6 @@
         // The credit is the one part of the list that is not a line.
         const rest = box && rows.length > 1 ? Array.from(box.children).filter((c) => !c.matches('[data-testid="lyrics-line"]') && !c.querySelector('[data-testid="lyrics-line"]')) : [];
         return { lines: rows.map((r) => ({ text: t(r.textContent), start: this.startOf(r) })), credit: rest.map((c) => t(c.textContent)).find(Boolean) || '' };
-      },
-      // By the player's own position slider (ms; its steps of 5 s set aside for a moment): it needs
-      // neither the list open nor a press on the page.
-      jump(secs) {
-        const bar = document.querySelector('[data-testid="playback-progressbar"] input[type="range"]');
-        if (!bar) return;
-        const step = bar.step;
-        bar.step = '1';
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(bar, String(Math.round(secs * 1000)));
-        for (const e of ['input', 'change']) bar.dispatchEvent(new Event(e, { bubbles: true }));
-        bar.step = step;
       },
     },
     likeNow() {

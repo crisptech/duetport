@@ -16,7 +16,8 @@
 // lyrics (optional): the site's own lyrics for the playing song: state() = 'open', 'closed',
 // 'off' (none for this song), 'signin' or null (its button is not there), isOpen() (also while
 // off), busy() (optional: not to be pressed now), press(on), read() =
-// { lines: [{ text, start }], credit } and, where the site takes it, jump(seconds).
+// { lines: [{ text, start }], credit }.
+// canSeek() and seek(seconds) (optional): for a site without a seek handler of its own.
 (function (CFG, SVC) {
   'use strict';
   if (window.top !== window) return;
@@ -52,8 +53,11 @@
     if (j !== lastMeta) { lastMeta = j; post('meta', m); lastLiked = undefined; }
   };
   let lastActions = '';
+  const canSeek = () => { try { return !!(SVC.canSeek && SVC.canSeek()); } catch (_) { return false; } };
   const sendActions = later(() => {
-    const list = Object.keys(handlers).filter((k) => handlers[k]).sort();
+    const list = Object.keys(handlers).filter((k) => handlers[k]);
+    if (!list.includes('seekto') && canSeek()) list.push('seekto');
+    list.sort();
     const j = list.join(',');
     if (j !== lastActions) { lastActions = j; post('actions', { list }); }
   });
@@ -302,7 +306,7 @@
   };
 
   // ---- Timers (cheap; a hidden page that plays audio is not throttled) -------------------------
-  setInterval(() => { sendMeta(); checkAd(); checkLiked(); }, 1000);
+  setInterval(() => { sendMeta(); sendActions(); checkAd(); checkLiked(); }, 1000);
   setInterval(() => {
     checkAccount();
     checkPicks();
@@ -618,7 +622,7 @@
       if ((words === lyOld || (words === lySeen.words && song !== lySeen.song)) && now - lySince < LY_STALE_MS) return;
       if (words === lyAtPress && now - lyPressAt < 1500) return;
       lySeen = { song, words, starts: r.lines.map((l) => l.start) };
-      lySend(words, { state: 'lines', lines: r.lines, credit: r.credit || '', jump: !!SVC.lyrics.jump });
+      lySend(words, { state: 'lines', lines: r.lines, credit: r.credit || '', jump: canSeek() });
     } catch (_) { /* page changed under us */ }
   };
   const lyCloseNow = () => { try { if (SVC.lyrics.isOpen() && !lyBusy()) SVC.lyrics.press(false); } catch (_) { /* page changed */ } };
@@ -650,9 +654,19 @@
   // if it was said a moment ago.
   const lyPoll = () => { if (lySent && Date.now() - lySentAt > 800) lySent = ''; lyTick(); };
   const lyJumpTo = (i) => {
-    if (!lyOn || !SVC.lyrics || !SVC.lyrics.jump || lySong !== lySeen.song) return;
+    if (!lyOn || !SVC.lyrics || lySong !== lySeen.song) return;
     const secs = lySeen.starts[i];
-    if (secs != null) try { SVC.lyrics.jump(secs); } catch (_) { /* page changed under us */ }
+    if (secs != null) seekTo(secs);
+  };
+
+  // A jump within the song: the page's own seek handler, else the site's own slider. Never in an ad.
+  const seekTo = (secs) => {
+    if (!(secs >= 0) || lastAd || adNow()) return;
+    const h = handlers.seekto;
+    try {
+      if (typeof h === 'function') h({ action: 'seekto', seekTime: secs });
+      else if (canSeek()) SVC.seek(secs);
+    } catch (_) { /* page changed under us */ }
   };
 
   // ---- Commands from the host -----------------------------------------------------------------
@@ -687,12 +701,7 @@
       case 'lyricsPoll': lyPoll(); break;
       case 'lyricJump': if (arg && Number.isInteger(arg.i)) lyJumpTo(arg.i); break;
       case 'hold': setHold(arg && arg.on); break;
-      // Only through the page's own seek handler (offered only when it has one).
-      case 'seek': {
-        const h = handlers.seekto;
-        if (arg && typeof h === 'function' && Number(arg.t) >= 0) { try { h({ action: 'seekto', seekTime: Number(arg.t) }); } catch (_) { /* page changed */ } }
-        break;
-      }
+      case 'seek': if (arg) seekTo(Number(arg.t)); break;
       // The user pressed Skip ad: press the site's own Skip button, only if it is up right now.
       case 'skipAd': { const b = lastAd && skipButton(); if (b) b.click(); break; }
       // Play a track again from its own link (Jump back in).

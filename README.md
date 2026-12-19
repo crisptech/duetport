@@ -45,8 +45,7 @@ copied: playback, ads and account limits are exactly what the services' own webs
   Playback keeps going while you search.
 - **One player dock** with artwork, title, artist, progress and play/pause, next and previous
   for whichever service is playing, tinted in that service's color. Drag the progress bar (or use
-  the arrow keys on it) to jump within a YouTube Music song. Spotify's web player does not take
-  jumps from outside, so its bar only shows progress.
+  the arrow keys on it) to jump within the song. During an ad the bar only shows progress.
 - **Like songs from the dock, in either service.** Next to the song are two hearts: red for
   YouTube Music, green for Spotify. The heart of the service that is playing likes the song there
   (the site's own like button). The other heart looks the song up in the other service and lists

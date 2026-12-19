@@ -57,7 +57,8 @@ pub struct NowPlaying {
     pub duration: Option<f64>,
     pub can_next: bool,
     pub can_previous: bool,
-    /// The page takes a seek (it handles the media session's "seekto") and the length is known.
+    /// The page takes a seek (its "seekto" handler, or the site's own slider), the length is known
+    /// and no ad plays.
     pub can_seek: bool,
     pub in_ad: bool,
     /// The ad now playing can be skipped (the service offers it).
@@ -250,7 +251,7 @@ impl Player {
             duration: s.duration,
             can_next: s.actions.iter().any(|a| a == "nexttrack"),
             can_previous: s.actions.iter().any(|a| a == "previoustrack"),
-            can_seek: s.duration.is_some() && s.actions.iter().any(|a| a == "seekto"),
+            can_seek: !self.in_ad(svc) && s.duration.is_some() && s.actions.iter().any(|a| a == "seekto"),
             in_ad: self.in_ad(svc),
             can_skip_ad: self.can_skip_ad(svc),
             liked: if self.in_ad(svc) { None } else { s.liked },
@@ -516,7 +517,11 @@ mod tests {
         p.page(Svc::Spotify, PageMsg::Ready, 0);
         p.page(Svc::Spotify, PageMsg::Actions(vec!["play".into(), "pause".into()]), 0);
         p.page(Svc::Spotify, PageMsg::Playback { playing: true, t: Some(1.0), d: Some(200.0) }, 0);
-        assert!(!p.now_playing(0).unwrap().can_seek, "Spotify's page clears its seek handlers");
+        assert!(!p.now_playing(0).unwrap().can_seek, "no slider on the page (yet)");
+        p.page(Svc::Spotify, PageMsg::Actions(vec!["play".into(), "seekto".into()]), 0);
+        assert!(p.now_playing(0).unwrap().can_seek);
+        p.page(Svc::Spotify, PageMsg::AdHint(true), 0);
+        assert!(!p.now_playing(0).unwrap().can_seek, "never in an ad");
     }
 
     #[test]
