@@ -1,4 +1,4 @@
-//! The two services and where each one lives.
+//! The services and where each one lives.
 
 use serde::{Deserialize, Serialize};
 
@@ -7,15 +7,22 @@ use serde::{Deserialize, Serialize};
 pub enum Svc {
     Ytm,
     Spotify,
+    SoundCloud,
 }
 
+/// One value per service, indexed by `Svc::idx`.
+pub type PerSvc<T> = [T; Svc::COUNT];
+
 impl Svc {
-    pub const ALL: [Svc; 2] = [Svc::Ytm, Svc::Spotify];
+    pub const COUNT: usize = 3;
+    /// In the order they are shown.
+    pub const ALL: PerSvc<Svc> = [Svc::Ytm, Svc::Spotify, Svc::SoundCloud];
 
     pub fn key(self) -> &'static str {
         match self {
             Svc::Ytm => "ytm",
             Svc::Spotify => "spotify",
+            Svc::SoundCloud => "soundcloud",
         }
     }
 
@@ -23,6 +30,7 @@ impl Svc {
         match s {
             "ytm" => Some(Svc::Ytm),
             "spotify" => Some(Svc::Spotify),
+            "soundcloud" => Some(Svc::SoundCloud),
             _ => None,
         }
     }
@@ -31,6 +39,7 @@ impl Svc {
         match self {
             Svc::Ytm => "YouTube Music",
             Svc::Spotify => "Spotify",
+            Svc::SoundCloud => "SoundCloud",
         }
     }
 
@@ -38,14 +47,13 @@ impl Svc {
         match self {
             Svc::Ytm => 0,
             Svc::Spotify => 1,
+            Svc::SoundCloud => 2,
         }
     }
 
-    pub fn other(self) -> Svc {
-        match self {
-            Svc::Ytm => Svc::Spotify,
-            Svc::Spotify => Svc::Ytm,
-        }
+    /// Every service but this one.
+    pub fn others(self) -> impl Iterator<Item = Svc> {
+        Svc::ALL.into_iter().filter(move |s| *s != self)
     }
 }
 
@@ -74,6 +82,11 @@ impl ServiceConfig {
                 "https://open.spotify.com/",
                 &["open.spotify.com"],
                 &["accounts.spotify.com", "challenge.spotify.com", "www.spotify.com"],
+            ),
+            Svc::SoundCloud => (
+                "https://soundcloud.com/",
+                &["soundcloud.com"],
+                &["secure.soundcloud.com", "soundcloud.com", "accounts.google.com", "appleid.apple.com", "www.facebook.com"],
             ),
         };
         ServiceConfig {

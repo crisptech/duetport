@@ -5,15 +5,6 @@
   'use strict';
   const svc = new URLSearchParams(location.search).get('svc') === 'spotify' ? 'spotify' : 'ytm';
   const $ = (id) => document.getElementById(id);
-  $('svc').textContent = svc === 'spotify' ? 'Spotify stand-in' : 'YouTube Music stand-in';
-  document.title = 'Duetport test fixture (' + svc + ')';
-
-  // Signed-in markers the adapters look for.
-  const acc = svc === 'spotify' ? document.createElement('a') : document.createElement('ytmusic-settings-button');
-  if (svc === 'spotify') acc.setAttribute('data-testid', 'user-widget-link');
-  else acc.appendChild(document.createElement('img'));
-  $('account').appendChild(acc);
-
   // A quiet sine tone as a WAV blob (8 kHz mono 16-bit), so WebView2 sees real audio.
   const wav = (seconds, freq, amp) => {
     const rate = 8000, n = Math.floor(seconds * rate);
@@ -26,6 +17,19 @@
     for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(Math.sin((2 * Math.PI * freq * i) / rate) * amp * 32767), true);
     return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
   };
+  // SoundCloud's stand-in is a page of its own, in soundcloud.js.
+  window.__fixtureTools = { wav, $ };
+  if (new URLSearchParams(location.search).get('svc') === 'soundcloud') return;
+
+  $('svc').textContent = svc === 'spotify' ? 'Spotify stand-in' : 'YouTube Music stand-in';
+  document.title = 'Duetport test fixture (' + svc + ')';
+
+  // Signed-in markers the adapters look for.
+  const acc = svc === 'spotify' ? document.createElement('a') : document.createElement('ytmusic-settings-button');
+  if (svc === 'spotify') acc.setAttribute('data-testid', 'user-widget-link');
+  else acc.appendChild(document.createElement('img'));
+  $('account').appendChild(acc);
+
   const tracks = [
     { title: 'Fixture One', freq: 330 }, { title: 'Fixture Two', freq: 392 }, { title: 'Fixture Three', freq: 440 },
   ].map((t, i) => Object.assign(t, {

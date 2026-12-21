@@ -1,4 +1,4 @@
-//! Search in both services at once.
+//! Search in every service at once.
 //!
 //! The frame sends what is typed so far, as it is typed; each service view runs it on its own search
 //! page (the site's own search, in place, so playback keeps going) and sends back what that page
@@ -11,7 +11,7 @@
 //! has shown results, then goes out at once. The last results stay up meanwhile, so each service's
 //! list keeps catching up with the typing at its own pace.
 
-use crate::svc::Svc;
+use crate::svc::{PerSvc, Svc};
 use serde_json::{Value, json};
 
 /// Longest query we pass on, in characters.
@@ -172,10 +172,17 @@ pub struct Search {
     pub open: bool,
     query: String,
     next_id: u32,
-    sides: [SideState; 2],
+    sides: PerSvc<SideState>,
+    off: PerSvc<bool>,
 }
 
 impl Search {
+    /// A service switched off is not searched, and what it had found is dropped.
+    pub fn set_on(&mut self, svc: Svc, on: bool) {
+        self.off[svc.idx()] = !on;
+        self.sides[svc.idx()] = SideState::default();
+    }
+
     /// The latest text the frame sent.
     pub fn query(&self) -> &str {
         &self.query
@@ -230,6 +237,9 @@ impl Search {
         self.query = query.clone();
         let mut out = Vec::new();
         for svc in Svc::ALL {
+            if self.off[svc.idx()] {
+                continue;
+            }
             let s = &mut self.sides[svc.idx()];
             if now && s.query == query && !matches!(s.status, Status::Idle | Status::Failed(_)) {
                 s.pending = None;
@@ -356,7 +366,11 @@ impl Search {
                 "id": s.hits_id, "query": s.hits_query, "items": items, "error": error, "ms": s.took_ms,
             })
         };
-        json!({ "open": self.open, "query": self.query, "ytm": side(Svc::Ytm), "spotify": side(Svc::Spotify) })
+        let mut v = json!({ "open": self.open, "query": self.query });
+        for svc in Svc::ALL {
+            v[svc.key()] = side(svc);
+        }
+        v
     }
 }
 
@@ -366,6 +380,13 @@ mod tests {
 
     fn hit(i: u32) -> Hit {
         Hit { kind: Kind::Song, title: format!("Song {i}"), subtitle: String::new(), art: None, explicit: false, link: None, idx: i }
+    }
+
+    /// SoundCloud switched off: it must take no part in any of these.
+    fn two() -> Search {
+        let mut s = Search::default();
+        s.set_on(Svc::SoundCloud, false);
+        s
     }
 
     fn id_for(d: &[Dispatch], svc: Svc) -> u32 {
@@ -398,7 +419,7 @@ mod tests {
 
     #[test]
     fn typing_waits_for_the_running_search_then_sends_the_latest_text() {
-        let mut s = Search::default();
+        let mut s = two();
         let d = s.start("ke".into(), false, 1_000);
         assert_eq!(d.len(), 2, "both services start at once");
         let (y1, s1) = (id_for(&d, Svc::Ytm), id_for(&d, Svc::Spotify));
@@ -427,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_pause_in_typing_sends_the_text_at_once() {
-        let mut s = Search::default();
+        let mut s = two();
         let d = s.start("ke".into(), false, 0);
         assert!(s.start("kendrick".into(), false, 200).is_empty(), "waits on the running search");
         // Typing paused on "kendrick": it goes out now, replacing the "ke" searches.
@@ -446,7 +467,7 @@ mod tests {
 
     #[test]
     fn answers_and_settling() {
-        let mut s = Search::default();
+        let mut s = two();
         let d = s.start("x".into(), false, 1_000);
         let id = id_for(&d, Svc::Ytm);
         assert!(!s.answer(Svc::Ytm, id, Ok(vec![]), false, 1_100), "an unsettled empty list is not an answer");
@@ -471,7 +492,7 @@ mod tests {
 
     #[test]
     fn results_are_capped() {
-        let mut s = Search::default();
+        let mut s = two();
         let d = s.start("x".into(), false, 0);
         s.answer(Svc::Spotify, id_for(&d, Svc::Spotify), Ok((0..50).map(hit).collect()), true, 10);
         assert_eq!(s.hits(Svc::Spotify).len(), MAX_HITS);
@@ -479,7 +500,7 @@ mod tests {
 
     #[test]
     fn slow_services_time_out_and_stuck_ones_take_newer_text() {
-        let mut s = Search::default();
+        let mut s = two();
         let d = s.start("x".into(), false, 1_000);
         s.answer(Svc::Ytm, id_for(&d, Svc::Ytm), Ok(vec![hit(0)]), false, 2_000);
         assert_eq!(s.check_timeouts(1_000 + TIMEOUT_MS - 1), (false, vec![]));
@@ -488,7 +509,7 @@ mod tests {
         assert!(matches!(s.status(Svc::Spotify), Status::Failed(_)));
         assert_eq!(s.status(Svc::Ytm), &Status::Done, "partial results become the answer");
         // A service stuck without results does not hold newer text back for long.
-        let mut s = Search::default();
+        let mut s = two();
         let d = s.start("a".into(), false, 0);
         assert!(s.start("ab".into(), false, 100).is_empty());
         assert_eq!(s.check_timeouts(STUCK_MS - 1), (false, vec![]));
@@ -497,14 +518,14 @@ mod tests {
         assert_eq!(sent.iter().map(|x| x.query.as_str()).collect::<Vec<_>>(), ["ab", "ab"]);
         assert!(sent.iter().all(|x| x.id != id_for(&d, x.svc)));
         // And once stuck that long, new text goes straight out.
-        let mut s = Search::default();
+        let mut s = two();
         s.start("a".into(), false, 0);
         assert_eq!(s.start("ab".into(), false, STUCK_MS).len(), 2);
     }
 
     #[test]
     fn opening_a_hit_needs_the_shown_results_and_a_real_idx() {
-        let mut s = Search::default();
+        let mut s = two();
         let d = s.start("x".into(), false, 0);
         let id = id_for(&d, Svc::Ytm);
         s.answer(Svc::Ytm, id, Ok(vec![hit(3), hit(7)]), true, 5);

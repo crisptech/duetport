@@ -9,6 +9,7 @@ use crate::{
 };
 use duetport_core::{
     ServiceConfig, Svc,
+    svc::PerSvc,
     history::History,
     layout::{main_layout, queue_beside, with_queue},
     likes::{self, Likes},
@@ -47,8 +48,9 @@ pub struct Mini {
 pub struct App {
     pub window: Window,
     pub frame: WebView,
-    pub views: [WebView; 2],
-    pub cfgs: [ServiceConfig; 2],
+    /// One per service that is on (`None`: switched off, so nothing of it is loaded).
+    pub views: PerSvc<Option<WebView>>,
+    pub cfgs: PerSvc<ServiceConfig>,
     pub env: ICoreWebView2Environment,
     pub proxy: EventLoopProxy<UserEvent>,
     pub player: Player,
@@ -64,7 +66,8 @@ pub struct App {
     pub started: Instant,
     pub window_icon: Option<Icon>,
     pub quit: bool,
-    pub ready_logged: [bool; 3],
+    /// Per service, then the frame.
+    pub ready_logged: [bool; Svc::COUNT + 1],
     pub last_timeline: Instant,
     pub last_slow_tick: Instant,
     pub fixture: bool,
@@ -78,7 +81,7 @@ pub struct App {
     pub last_pos: Option<f64>,
     pub last_history_save: Instant,
     /// What each service's own home page shows: (read count, items).
-    pub picks: [Option<(u32, Vec<Hit>)>; 2],
+    pub picks: PerSvc<Option<(u32, Vec<Hit>)>>,
     /// A volume changed and settings.json has not been written since (saved on the slow tick).
     pub settings_dirty: bool,
     /// Skip ad was pressed: which service, and when (to see whether the site took the press).
@@ -89,10 +92,10 @@ pub struct App {
     /// A hidden page that has not played anything yet gets its media load held back by
     /// Chromium until it is shown. While asked to play, such a page is shown at 1 x 1 px
     /// (since when), until its media moves or WAKE_MS pass.
-    pub waking: [std::cell::Cell<Option<Instant>>; 2],
+    pub waking: PerSvc<std::cell::Cell<Option<Instant>>>,
     /// The page's media has really moved (a position past 0) since its document loaded.
-    pub media_started: [std::cell::Cell<bool>; 2],
-    /// Hearts in the dock: the open "like it on the other service" list, and songs liked there.
+    pub media_started: PerSvc<std::cell::Cell<bool>>,
+    /// Hearts in the dock: the open "like it on another service" list, and songs liked there.
     pub likes: Likes,
     /// The mixed queue and its file.
     pub queue: Queue,
@@ -100,7 +103,7 @@ pub struct App {
     /// The lyrics panel. It shares the queue panel's place: one of the two is open at a time.
     pub lyrics: Lyrics,
     /// The hold last sent to each page (`None`: not sent to its current document yet).
-    pub hold_sent: [Option<bool>; 2],
+    pub hold_sent: PerSvc<Option<bool>>,
     pub sleep: Sleep,
     pub popup: Popup,
     pub toaster: crate::toast::Toaster,
@@ -111,7 +114,8 @@ pub struct App {
 /// How long after Skip ad the site's ad may still show before its view is brought up.
 const SKIP_GRACE_MS: u128 = 1200;
 /// How long a hidden page stays shown at 1 px for its player to load.
-const WAKE_MS: u128 = 3000;
+/// SoundCloud takes up to 8 s from the press to the first sound.
+const WAKE_MS: u128 = 20_000;
 
 /// Saved at most this often while music plays (and always on quit).
 const HISTORY_SAVE_SECS: u64 = 30;
@@ -125,8 +129,70 @@ impl App {
         self.started.elapsed().as_millis() as u64
     }
 
-    pub fn view(&self, s: Svc) -> &WebView {
-        &self.views[s.idx()]
+    /// The service's web view, while it is switched on.
+    pub fn view(&self, s: Svc) -> Option<&WebView> {
+        self.views[s.idx()].as_ref()
+    }
+
+    // ---- services on and off ----------------------------------------------------------------
+
+    /// Builds the web view of a service that is on. It stays hidden until it is shown.
+    pub fn load_service(&mut self, svc: Svc) {
+        let size = self.window.inner_size();
+        let place = views::rect(main_layout(size.width, size.height, self.window.scale_factor()).content);
+        match views::build_service(&self.window, place, self.env.clone(), &self.cfgs[svc.idx()], self.settings.theme, self.fixture, &self.proxy) {
+            Ok(v) => {
+                views::watch_loads(&v, svc, &self.proxy);
+                self.views[svc.idx()] = Some(v);
+            }
+            Err(e) => {
+                log(format!("{} view failed: {e}", svc.key()));
+                let _ = self.player.load_result(svc, false);
+            }
+        }
+    }
+
+    /// Brings every part that keeps something per service in line with the switch.
+    pub fn sync_service(&mut self, svc: Svc) -> Vec<Effect> {
+        let on = self.settings.is_on(svc);
+        let i = svc.idx();
+        self.search.set_on(svc, on);
+        self.queue.set_on(svc, on);
+        self.lyrics.page_reset(svc);
+        self.picks[i] = None;
+        self.hold_sent[i] = None;
+        self.waking[i].set(None);
+        self.media_started[i].set(false);
+        self.player.set_on(svc, on)
+    }
+
+    /// The switch in Settings. Off: the service's page is closed, so it plays nothing and uses no
+    /// memory; its sign-in, history and queued songs are kept. The last service stays on.
+    pub fn set_service(&mut self, svc: Svc, on: bool) {
+        if !self.settings.set_on(svc, on) {
+            return;
+        }
+        log(format!("service {} switched {}", svc.key(), if on { "on" } else { "off" }));
+        if !on {
+            if self.likes.finder.as_ref().is_some_and(|f| f.svc == svc) {
+                self.likes.close();
+            }
+            self.skip_pressed = self.skip_pressed.filter(|s| s.0 != svc);
+            self.skip_return = self.skip_return.filter(|s| s.0 != svc && s.1 != Some(svc));
+            self.views[svc.idx()] = None;
+        }
+        let fx = self.sync_service(svc);
+        if on {
+            self.load_service(svc);
+        }
+        self.settings.last_service = self.player.shown.key().into();
+        self.save_settings();
+        self.apply(fx);
+        self.sync_lyrics();
+        self.layout();
+        self.apply_visibility();
+        self.push_search();
+        self.push_home();
     }
 
     // ---- layout and visibility --------------------------------------------------------------
@@ -139,8 +205,11 @@ impl App {
             l = with_queue(l, scale);
         }
         let _ = self.frame.set_bounds(views::rect(l.frame));
-        for v in &self.views {
-            let _ = v.set_bounds(views::rect(l.content));
+        for svc in Svc::ALL {
+            let Some(v) = self.view(svc) else { continue };
+            // Full size, but just past the window's right edge, where none of it shows.
+            let r = if self.offstage(svc) { duetport_core::layout::Rect { x: size.width as i32 + 8, ..l.content } } else { l.content };
+            let _ = v.set_bounds(views::rect(r));
         }
         // A resize can move the side panel from beside the page to over it, or back.
         if self.side_open() {
@@ -176,7 +245,7 @@ impl App {
 
     pub fn notify_moved(&self) {
         views::notify_moved(&self.frame);
-        self.views.iter().for_each(views::notify_moved);
+        self.views.iter().flatten().for_each(views::notify_moved);
     }
 
     /// A panel (settings, Home with search, or the like list) covers the content area; otherwise
@@ -186,17 +255,31 @@ impl App {
         self.settings_open || self.search.open || self.likes.finder.is_some() || (self.side_open() && !self.queue_beside())
     }
 
+    /// The page the user sees. One that could not load stays hidden: the frame says so instead
+    /// of WebView2's own error page.
+    fn up(&self, svc: Svc) -> bool {
+        !self.panel_open() && svc == self.player.shown && !self.player.get(svc).load_failed
+    }
+
+    /// A page a like search runs in, kept shown outside the window while hidden: a hidden page
+    /// draws no frames (0 in 4 s), and since 2026-12-20 Spotify then draws no like buttons.
+    fn offstage(&self, svc: Svc) -> bool {
+        !self.up(svc) && self.likes.finder.as_ref().is_some_and(|f| f.svc == svc)
+    }
+
     fn apply_visibility(&self) {
         for svc in Svc::ALL {
-            // A page that could not load stays hidden: the frame says so instead of WebView2's
-            // own error page.
-            let up = !self.panel_open() && svc == self.player.shown && !self.player.get(svc).load_failed;
-            let _ = self.view(svc).set_visible(up);
+            if let Some(v) = self.view(svc) {
+                let _ = v.set_visible(self.up(svc) || self.offstage(svc));
+            }
         }
         self.notify_moved();
     }
 
     pub fn show(&mut self, svc: Svc) {
+        if !self.player.is_on(svc) {
+            return;
+        }
         self.player.shown = svc;
         self.settings_open = false;
         self.close_likes();
@@ -352,7 +435,7 @@ impl App {
     }
 
     /// Asks the playing service's page for its lyrics while the panel is open, and stops asking
-    /// when it closes or the other service plays. The words themselves are never logged.
+    /// when it closes or another service plays. The words themselves are never logged.
     fn sync_lyrics(&mut self) {
         let (tell, changed) = self.lyrics.sync(&self.player, self.now_ms());
         for (svc, on) in tell {
@@ -379,7 +462,7 @@ impl App {
             }),
             None => json!({ "id": 0, "items": [] }),
         };
-        h["picks"] = json!({ "ytm": picks(Svc::Ytm), "spotify": picks(Svc::Spotify) });
+        h["picks"] = Svc::ALL.into_iter().map(|s| (s.key().to_string(), picks(s))).collect::<serde_json::Map<_, _>>().into();
         h
     }
 
@@ -515,11 +598,11 @@ impl App {
         self.dev_probe();
     }
 
-    /// Debug builds only: runs `<data>/probe-<ytm|spotify|frame>.js` in that page once and writes
+    /// Debug builds only: runs `<data>/probe-<service|frame>.js` in that page once and writes
     /// the result to `probe-<name>.out.json`, for looking at a real page while adapting to it.
     #[cfg(debug_assertions)]
     fn dev_probe(&self) {
-        let pages = [("ytm", self.view(Svc::Ytm)), ("spotify", self.view(Svc::Spotify)), ("frame", &self.frame)];
+        let pages = Svc::ALL.into_iter().filter_map(|s| Some((s.key(), self.view(s)?))).chain([("frame", &self.frame)]);
         for (name, view) in pages {
             let js_path = self.settings_path.with_file_name(format!("probe-{name}.js"));
             let Ok(js) = std::fs::read_to_string(&js_path) else { continue };
@@ -545,7 +628,7 @@ impl App {
         self.push_search();
     }
 
-    /// Runs `q` in both services. The query itself is not logged.
+    /// Runs `q` in every service. The query itself is not logged.
     pub fn start_search(&mut self, q: String, now: bool) {
         if !self.search.open {
             self.set_home_open(true);
@@ -632,7 +715,7 @@ impl App {
     // ---- likes ----------------------------------------------------------------------------
 
     /// A heart in the dock. Its own service: press that site's like button for the playing song
-    /// (only if it is not liked yet: pressing it again would undo it). The other service: look
+    /// (only if it is not liked yet: pressing it again would undo it). Another service: look
     /// the song up there and list the matches for the user to pick. Titles are not logged.
     pub fn like(&mut self, svc: Svc, q: Option<String>) {
         let Some(np) = self.player.now_playing(self.now_ms()) else { return };
@@ -644,9 +727,10 @@ impl App {
             }
             return;
         }
-        let Some((id, query)) = self.likes.start(svc, &t.title, &t.artist, q, self.now_ms()) else { return };
+        let Some((id, query)) = self.likes.start(svc, np.svc, &t.title, &t.artist, q, self.now_ms()) else { return };
         log(format!("like {id}: looking for the playing song in {} ({} characters)", svc.key(), query.chars().count()));
         self.page_cmd(svc, "likeSearch", Some(json!({ "id": id, "q": query })));
+        self.layout();
         self.apply_visibility();
         self.push_state();
     }
@@ -656,6 +740,8 @@ impl App {
         let Some(svc) = self.likes.finder.as_ref().map(|f| f.svc) else { return false };
         self.likes.close();
         self.page_cmd(svc, "likeEnd", None);
+        self.layout();
+        self.apply_visibility();
         true
     }
 
@@ -787,6 +873,7 @@ impl App {
     // ---- commands to pages ------------------------------------------------------------------
 
     pub fn page_cmd(&self, svc: Svc, cmd: &str, arg: Option<Value>) {
+        let Some(view) = self.view(svc) else { return };
         if matches!(cmd, "play" | "toggle" | "next" | "previous" | "pick" | "openPick" | "open") {
             self.wake(svc);
         }
@@ -795,7 +882,7 @@ impl App {
             serde_json::to_string(cmd).unwrap(),
             arg.unwrap_or(Value::Null)
         );
-        let _ = self.view(svc).evaluate_script(&js);
+        let _ = view.evaluate_script(&js);
     }
 
     /// Lets a hidden page that has never played load its media: Chromium defers media loading
@@ -803,13 +890,14 @@ impl App {
     /// at 0:00. The page is shown at 1 x 1 px in the content corner, which counts as shown.
     fn wake(&self, svc: Svc) {
         let i = svc.idx();
-        if self.media_started[i].get() || self.waking[i].get().is_some() || views::is_visible(self.view(svc)) == Some(true) {
+        let Some(view) = self.view(svc) else { return };
+        if self.media_started[i].get() || self.waking[i].get().is_some() || views::is_visible(view) == Some(true) {
             return;
         }
         let size = self.window.inner_size();
         let c = main_layout(size.width, size.height, self.window.scale_factor()).content;
-        let _ = self.view(svc).set_bounds(views::rect(duetport_core::layout::Rect { x: c.x, y: c.y, w: 1, h: 1 }));
-        let _ = self.view(svc).set_visible(true);
+        let _ = view.set_bounds(views::rect(duetport_core::layout::Rect { x: c.x, y: c.y, w: 1, h: 1 }));
+        let _ = view.set_visible(true);
         self.waking[i].set(Some(Instant::now()));
         log(format!("{} page shown at 1 px so its player can load", svc.key()));
     }
@@ -855,12 +943,15 @@ impl App {
         for e in fx {
             match e {
                 Effect::Pause(s) => {
-                    log(format!("pausing {} (the other service started)", s.key()));
+                    log(format!("pausing {} (another service started)", s.key()));
                     self.page_cmd(s, "pause", None);
                 }
                 Effect::SetMuted(s, m) => {
-                    let r = views::set_muted(self.view(s), m);
-                    log(format!("mute {} = {m} ({})", s.key(), if r.is_ok() { "ok" } else { "failed" }));
+                    // A page that loads later gets its mute when it is ready.
+                    if let Some(v) = self.view(s) {
+                        let r = views::set_muted(v, m);
+                        log(format!("mute {} = {m} ({})", s.key(), if r.is_ok() { "ok" } else { "failed" }));
+                    }
                 }
                 Effect::Changed => changed = true,
             }
@@ -875,6 +966,9 @@ impl App {
     /// A service view's navigation ended. Cancelled ones and HTTP error pages change nothing.
     pub fn on_load(&mut self, svc: Svc, ok: bool, status: i32) {
         let failed = Player::load_failed(ok, status);
+        if self.view(svc).is_none() {
+            return;
+        }
         if !ok && !failed {
             return;
         }
@@ -889,6 +983,10 @@ impl App {
     }
 
     pub fn on_page(&mut self, svc: Svc, source: &str, body: &str) {
+        if self.view(svc).is_none() {
+            // A last word from a service just switched off.
+            return;
+        }
         if !protocol::service_source_ok(source, &self.cfgs[svc.idx()]) {
             // Ad iframes and other documents can reach the channel; ignore them.
             return;
@@ -976,7 +1074,9 @@ impl App {
             }
             // Mute survives reloads on our side; re-apply it to the new document's view.
             let m = self.player.get(svc).muted;
-            let _ = views::set_muted(self.view(svc), m);
+            if let Some(view) = self.view(svc) {
+                let _ = views::set_muted(view, m);
+            }
             // So does the volume (the new document starts at full).
             let v = self.settings.volume(svc);
             if v < 1.0 {
@@ -1010,8 +1110,8 @@ impl App {
                     }
                 } else {
                     self.frame_ready = true;
-                    if !self.ready_logged[2] {
-                        self.ready_logged[2] = true;
+                    if !self.ready_logged[Svc::COUNT] {
+                        self.ready_logged[Svc::COUNT] = true;
                         log(format!("startup: frame ready at {} ms", self.now_ms()));
                     }
                     self.push_home();
@@ -1043,10 +1143,13 @@ impl App {
                 self.push_state();
             }
             FrameCmd::Home(s) => {
-                let _ = self.view(s).load_url(&self.cfgs[s.idx()].url);
+                if let Some(v) = self.view(s) {
+                    let _ = v.load_url(&self.cfgs[s.idx()].url);
+                }
                 log(format!("reload {}", s.key()));
                 self.show(s);
             }
+            FrameCmd::Service { svc, on } => self.set_service(svc, on),
             FrameCmd::Setting { name, value } => self.set_setting(&name, value),
             FrameCmd::SettingsPanel(open) => {
                 self.settings_open = open;
@@ -1094,7 +1197,7 @@ impl App {
             FrameCmd::SearchNow(q) => self.start_search(q, true),
             FrameCmd::Pick { svc, id, idx } => self.pick(svc, id, idx),
             FrameCmd::Like { svc, q } => {
-                // The list for the other service opens in the main window.
+                // The list for another service opens in the main window.
                 let other = self.player.now_playing(self.now_ms()).is_some_and(|n| n.svc != svc);
                 if from_mini && other {
                     self.show_main();

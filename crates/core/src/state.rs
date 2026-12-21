@@ -1,16 +1,17 @@
-//! Playback state for both services and which one owns the now-playing bar.
+//! Playback state for every service and which one owns the now-playing bar.
 //!
 //! Rules:
 //! - A service "plays" only when its own media element plays in our window. Metadata alone does
 //!   not count: Spotify's idle web player mirrors whatever the desktop app plays over Connect.
 //! - The service that started playing last owns the bar, the media keys and the tray. It keeps
 //!   ownership while paused, so play resumes it.
-//! - Starting one service pauses the other.
+//! - Starting one service pauses the others.
+//! - A service can be switched off: it has no page then, so nothing of it is shown or played.
 //! - Mute = the user's mute, or ad-mute while an ad plays (see `policy`).
 
 use crate::policy;
 use crate::protocol::{PageMsg, Track};
-use crate::svc::Svc;
+use crate::svc::{PerSvc, Svc};
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -69,7 +70,8 @@ pub struct NowPlaying {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Player {
-    svcs: [SvcState; 2],
+    svcs: PerSvc<SvcState>,
+    off: PerSvc<bool>,
     owner: Option<Svc>,
     pub shown: Svc,
     ad_mute: bool,
@@ -77,7 +79,7 @@ pub struct Player {
 
 impl Player {
     pub fn new(shown: Svc, ad_mute: bool) -> Self {
-        Player { svcs: Default::default(), owner: None, shown, ad_mute }
+        Player { svcs: Default::default(), off: Default::default(), owner: None, shown, ad_mute }
     }
 
     pub fn get(&self, svc: Svc) -> &SvcState {
@@ -86,6 +88,36 @@ impl Player {
 
     fn get_mut(&mut self, svc: Svc) -> &mut SvcState {
         &mut self.svcs[svc.idx()]
+    }
+
+    /// The service is switched on in Settings.
+    pub fn is_on(&self, svc: Svc) -> bool {
+        !self.off[svc.idx()]
+    }
+
+    /// The services that are on, in the order they are shown.
+    pub fn services(&self) -> impl Iterator<Item = Svc> + '_ {
+        Svc::ALL.into_iter().filter(|s| self.is_on(*s))
+    }
+
+    /// Switches a service on or off. Either way its page starts afresh: switched off, it is gone
+    /// (and gives up the bar); switched on, it has yet to load. The user's mute is kept.
+    pub fn set_on(&mut self, svc: Svc, on: bool) -> Vec<Effect> {
+        if self.is_on(svc) == on {
+            return Vec::new();
+        }
+        self.off[svc.idx()] = !on;
+        let user_muted = self.get(svc).user_muted;
+        *self.get_mut(svc) = SvcState { user_muted, ..Default::default() };
+        if self.owner == Some(svc) {
+            self.owner = None;
+        }
+        if !self.is_on(self.shown) {
+            self.shown = Svc::ALL.into_iter().find(|s| self.is_on(*s)).unwrap_or(svc);
+        }
+        let mut fx = self.mute_effects();
+        fx.push(Effect::Changed);
+        fx
     }
 
     pub fn owner(&self) -> Option<Svc> {
@@ -141,9 +173,7 @@ impl Player {
                 }
                 if started {
                     self.owner = Some(svc);
-                    if self.get(svc.other()).playing {
-                        fx.push(Effect::Pause(svc.other()));
-                    }
+                    fx.extend(svc.others().filter(|o| self.get(*o).playing).map(Effect::Pause));
                 }
             }
             PageMsg::AdHint(h) => s.ad_hint = h,
@@ -264,6 +294,7 @@ impl Player {
             let s = self.get(svc);
             json!({
                 "label": svc.label(),
+                "on": self.is_on(svc),
                 "loaded": s.loaded,
                 "title": s.meta.as_ref().map(|t| t.title.as_str()),
                 "artist": s.meta.as_ref().map(|t| t.artist.as_str()),
@@ -281,7 +312,8 @@ impl Player {
             })
         };
         let np = self.now_playing(now_ms);
-        json!({
+        let mut v = json!({
+            "services": self.services().map(Svc::key).collect::<Vec<_>>(),
             "shown": self.shown.key(),
             "owner": self.owner.map(Svc::key),
             "nowPlaying": np.map(|n| json!({
@@ -300,9 +332,11 @@ impl Player {
                 "canSkipAd": n.can_skip_ad,
                 "liked": n.liked,
             })),
-            "ytm": svc_json(Svc::Ytm),
-            "spotify": svc_json(Svc::Spotify),
-        })
+        });
+        for svc in Svc::ALL {
+            v[svc.key()] = svc_json(svc);
+        }
+        v
     }
 }
 

@@ -1,7 +1,7 @@
 //! Liking songs from the dock.
 //!
 //! The heart of the service that plays the song presses that site's own like button. The heart
-//! of the other service looks the song up there (the site's own search, in place) and lists its
+//! of another service looks the song up there (the site's own search, in place) and lists its
 //! top song matches; the user picks one and that site's own like button for it is pressed.
 //! Nothing is liked without the user's click, and a like is never undone from here (Spotify's
 //! button on a liked song opens its "Add to playlist" dialog instead of unliking).
@@ -19,7 +19,7 @@ pub const SAVE_TIMEOUT_MS: u64 = 8_000;
 /// How many cross-service likes are remembered (so the heart stays filled for that song).
 const MAX_SAVED: usize = 200;
 
-/// One song the other service lists for the playing song. `idx` is the page's own handle.
+/// One song that service lists for the playing song. `idx` is the page's own handle.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Match {
     pub title: String,
@@ -44,7 +44,7 @@ pub enum Status {
     SaveFailed(u32),
 }
 
-/// The open "like it on the other service" list.
+/// The open "like it on another service" list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finder {
     /// The service to like the song in.
@@ -65,7 +65,7 @@ pub struct Finder {
 pub struct Likes {
     next_id: u32,
     pub finder: Option<Finder>,
-    /// Songs liked in the other service from here: (service, track key).
+    /// Songs liked in another service from here: (service, track key).
     saved: Vec<(Svc, String)>,
 }
 
@@ -77,7 +77,10 @@ pub fn track_key(title: &str, artist: &str) -> String {
 /// Bracketed parts that only describe the upload, not the song.
 fn is_noise(part: &str) -> bool {
     let p = part.to_lowercase();
-    let words = ["official", "video", "audio", "lyric", "visuali", "hd", "hq", "4k", "mv", "explicit", "clean"];
+    let words = ["official", "video", "audio", "lyric", "visuali", "hd", "hq", "4k", "mv", "explicit", "clean", "premiere"];
+    if ["free download", "free dl", "out now"].iter().any(|n| p.contains(n)) {
+        return true;
+    }
     p.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).any(|w| words.iter().any(|n| w.starts_with(n)))
 }
 
@@ -121,11 +124,24 @@ fn clean_artist(artist: &str) -> String {
     first.trim().to_string()
 }
 
-/// What to search the other service for: the song's title without upload noise, and its first
+/// What to search another service for: the song's title without upload noise, and its first
 /// artist. A video title written "Artist - Song" loses the artist part (it is added once).
-pub fn like_query(title: &str, artist: &str) -> Option<String> {
+/// On SoundCloud (`from`) the artist is whoever uploaded the song, often a label or a channel: a
+/// title that names an artist itself is searched as it is.
+pub fn like_query(from: Svc, title: &str, artist: &str) -> Option<String> {
+    // SoundCloud names are user names: "Chris_Brown" is searched as "Chris Brown".
+    let spaced;
+    let artist = if from == Svc::SoundCloud {
+        spaced = artist.replace('_', " ");
+        spaced.as_str()
+    } else {
+        artist
+    };
     let artist = clean_artist(artist);
     let mut title = clean_title(title);
+    if from == Svc::SoundCloud && title.contains(" - ") {
+        return search::clean_query(&title);
+    }
     if let Some((left, right)) = title.split_once(" - ") {
         let l = left.trim().to_lowercase();
         let a = artist.to_lowercase().replace(' ', "");
@@ -141,8 +157,8 @@ impl Likes {
     /// Opens the list for the song `title`/`artist`, to be liked in `svc`. Returns the search
     /// to send to that service's page: (id, query). `query` replaces the one made from the song
     /// (the user edited it).
-    pub fn start(&mut self, svc: Svc, title: &str, artist: &str, query: Option<String>, now_ms: u64) -> Option<(u32, String)> {
-        let query = query.or_else(|| like_query(title, artist))?;
+    pub fn start(&mut self, svc: Svc, from: Svc, title: &str, artist: &str, query: Option<String>, now_ms: u64) -> Option<(u32, String)> {
+        let query = query.or_else(|| like_query(from, title, artist))?;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.finder = Some(Finder {
             svc,
@@ -290,7 +306,8 @@ impl Likes {
             })
         });
         let saved = |svc: Svc| key.is_some_and(|k| self.saved_for(svc, k));
-        json!({ "finder": finder, "saved": { "ytm": saved(Svc::Ytm), "spotify": saved(Svc::Spotify) } })
+        let saved: serde_json::Map<String, Value> = Svc::ALL.into_iter().map(|s| (s.key().into(), json!(saved(s)))).collect();
+        json!({ "finder": finder, "saved": saved })
     }
 }
 
@@ -304,21 +321,27 @@ mod tests {
 
     #[test]
     fn queries_drop_upload_noise() {
-        assert_eq!(like_query("On The Floor ft. Pitbull", "Jennifer Lopez").as_deref(), Some("On The Floor Jennifer Lopez"));
-        assert_eq!(like_query("Jennifer Lopez - On The Floor (Official Video) HD", "JenniferLopezVEVO").as_deref(), Some("On The Floor JenniferLopez"));
-        assert_eq!(like_query("NUMB (feat. Someone) [Official Audio]", "XXXTENTACION").as_deref(), Some("NUMB XXXTENTACION"));
-        assert_eq!(like_query("Song (Extended Mix)", "Band - Topic").as_deref(), Some("Song (Extended Mix) Band"), "versions are kept");
-        assert_eq!(like_query("removeface, Lumi Athena - ON THE FLOOR (Lyrics)", "removeface").as_deref(), Some("ON THE FLOOR removeface"));
-        assert_eq!(like_query("Fixture One", "Test tones (ytm)").as_deref(), Some("Fixture One Test tones (ytm)"));
-        assert_eq!(like_query("Song", "A, B & C").as_deref(), Some("Song A"), "first artist only");
-        assert_eq!(like_query("", ""), None);
-        assert_eq!(like_query("(Official Video)", ""), None);
+        assert_eq!(like_query(Svc::Ytm, "On The Floor ft. Pitbull", "Jennifer Lopez").as_deref(), Some("On The Floor Jennifer Lopez"));
+        assert_eq!(like_query(Svc::Ytm, "Jennifer Lopez - On The Floor (Official Video) HD", "JenniferLopezVEVO").as_deref(), Some("On The Floor JenniferLopez"));
+        assert_eq!(like_query(Svc::Ytm, "NUMB (feat. Someone) [Official Audio]", "XXXTENTACION").as_deref(), Some("NUMB XXXTENTACION"));
+        assert_eq!(like_query(Svc::Ytm, "Song (Extended Mix)", "Band - Topic").as_deref(), Some("Song (Extended Mix) Band"), "versions are kept");
+        assert_eq!(like_query(Svc::Ytm, "removeface, Lumi Athena - ON THE FLOOR (Lyrics)", "removeface").as_deref(), Some("ON THE FLOOR removeface"));
+        assert_eq!(like_query(Svc::Ytm, "Fixture One", "Test tones (ytm)").as_deref(), Some("Fixture One Test tones (ytm)"));
+        assert_eq!(like_query(Svc::Ytm, "Song", "A, B & C").as_deref(), Some("Song A"), "first artist only");
+        assert_eq!(like_query(Svc::SoundCloud, "Some Band - Song [FREE DOWNLOAD]", "A Label").as_deref(), Some("Some Band - Song"), "not the uploader");
+        assert_eq!(like_query(Svc::SoundCloud, "Song (Premiere)", "Some Band").as_deref(), Some("Song Some Band"));
+        // Seen 2026-12-20: "Call Me Every Day (feat. Wizkid)" uploaded by "Chris_Brown".
+        assert_eq!(like_query(Svc::SoundCloud, "Call Me Every Day (feat. Wizkid)", "Chris_Brown").as_deref(), Some("Call Me Every Day Chris Brown"));
+        assert_eq!(like_query(Svc::Spotify, "Song", "snake_case").as_deref(), Some("Song snake_case"), "only SoundCloud names are user names");
+        assert_eq!(like_query(Svc::Spotify, "Song - 2011 Remaster", "Band").as_deref(), Some("Song - 2011 Remaster Band"));
+        assert_eq!(like_query(Svc::Ytm, "", ""), None);
+        assert_eq!(like_query(Svc::Ytm, "(Official Video)", ""), None);
     }
 
     #[test]
     fn a_pick_is_pressed_once_and_remembered_when_it_takes() {
         let mut l = Likes::default();
-        let (id, q) = l.start(Svc::Spotify, "Song", "Band", None, 0).unwrap();
+        let (id, q) = l.start(Svc::Spotify, Svc::Ytm, "Song", "Band", None, 0).unwrap();
         assert_eq!(q, "Song Band");
         assert_eq!(l.searching(), Some(Svc::Spotify));
         assert!(!l.answer(Svc::Ytm, id, Ok(vec![m(0, false)]), true), "wrong service");
@@ -347,7 +370,7 @@ mod tests {
     #[test]
     fn an_already_liked_match_is_not_pressed() {
         let mut l = Likes::default();
-        let (id, _) = l.start(Svc::Ytm, "Song", "Band", None, 0).unwrap();
+        let (id, _) = l.start(Svc::Ytm, Svc::Spotify, "Song", "Band", None, 0).unwrap();
         l.answer(Svc::Ytm, id, Ok(vec![m(0, true), m(1, false)]), true);
         assert!(l.pick(id, 0, 0).is_none(), "pressing it again would undo or open a dialog");
         assert_eq!(l.finder.as_ref().unwrap().status, Status::Saved(0));
@@ -357,7 +380,7 @@ mod tests {
     #[test]
     fn a_like_that_does_not_take_can_be_tried_again() {
         let mut l = Likes::default();
-        let (id, _) = l.start(Svc::Spotify, "Song", "Band", None, 0).unwrap();
+        let (id, _) = l.start(Svc::Spotify, Svc::Ytm, "Song", "Band", None, 0).unwrap();
         l.answer(Svc::Spotify, id, Ok(vec![m(0, false), m(1, false)]), true);
         l.pick(id, 0, 0).unwrap();
         assert!(l.saved(Svc::Spotify, id, 0, false));
@@ -373,12 +396,12 @@ mod tests {
     #[test]
     fn slow_or_silent_pages_time_out() {
         let mut l = Likes::default();
-        l.start(Svc::Spotify, "Song", "Band", Some("edited query".into()), 1_000).unwrap();
+        l.start(Svc::Spotify, Svc::Ytm, "Song", "Band", Some("edited query".into()), 1_000).unwrap();
         assert_eq!(l.finder.as_ref().unwrap().query, "edited query");
         assert!(!l.check_timeout(1_000 + TIMEOUT_MS - 1));
         assert!(l.check_timeout(1_000 + TIMEOUT_MS));
         assert_eq!(l.finder.as_ref().unwrap().status, Status::Failed("No answer from the page".into()));
-        let (id, _) = l.start(Svc::Spotify, "Song", "Band", None, 0).unwrap();
+        let (id, _) = l.start(Svc::Spotify, Svc::Ytm, "Song", "Band", None, 0).unwrap();
         l.answer(Svc::Spotify, id, Ok(vec![m(0, false)]), false);
         assert!(l.check_timeout(TIMEOUT_MS));
         assert_eq!(l.finder.as_ref().unwrap().status, Status::Ready, "what it found so far is what it found");
@@ -389,10 +412,10 @@ mod tests {
     #[test]
     fn an_error_after_matches_changes_nothing() {
         let mut l = Likes::default();
-        let (id, _) = l.start(Svc::Spotify, "Song", "Band", None, 0).unwrap();
+        let (id, _) = l.start(Svc::Spotify, Svc::Ytm, "Song", "Band", None, 0).unwrap();
         l.answer(Svc::Spotify, id, Ok(vec![m(0, false)]), true);
         assert!(!l.answer(Svc::Spotify, id, Err("x".into()), true));
-        let (id2, _) = l.start(Svc::Spotify, "Song", "Band", None, 0).unwrap();
+        let (id2, _) = l.start(Svc::Spotify, Svc::Ytm, "Song", "Band", None, 0).unwrap();
         assert!(id2 != id);
         assert!(l.answer(Svc::Spotify, id2, Err("This page cannot search right now".into()), true));
         assert_eq!(l.to_json(None)["finder"]["error"], "This page cannot search right now");

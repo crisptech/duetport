@@ -25,10 +25,16 @@ pub struct Settings {
     pub history: bool,
     /// A Windows notification when the song changes while Duetport's window is out of sight.
     pub song_popup: bool,
-    /// Duetport's own volume for each service, 0 to 1, on top of the site's own slider.
+    /// Duetport's own volume for each service, 0 to 2 (above 1 the page's sound is boosted),
+    /// on top of the site's own slider.
     pub ytm_volume: f64,
     pub spotify_volume: f64,
-    /// The service on screen when the app last closed: "ytm" or "spotify".
+    pub soundcloud_volume: f64,
+    /// Which services are used. One that is off is not loaded at all; at least one is on.
+    pub ytm_on: bool,
+    pub spotify_on: bool,
+    pub soundcloud_on: bool,
+    /// The service on screen when the app last closed (`Svc::key`).
     pub last_service: String,
     /// Unix seconds of the last update check.
     pub last_update_check: Option<u64>,
@@ -57,6 +63,10 @@ impl Default for Settings {
             song_popup: false,
             ytm_volume: 1.0,
             spotify_volume: 1.0,
+            soundcloud_volume: 1.0,
+            ytm_on: true,
+            spotify_on: true,
+            soundcloud_on: true,
             last_service: "ytm".into(),
             last_update_check: None,
             window: None,
@@ -90,15 +100,38 @@ impl Settings {
         match svc {
             Svc::Ytm => self.ytm_volume,
             Svc::Spotify => self.spotify_volume,
+            Svc::SoundCloud => self.soundcloud_volume,
         }
     }
 
-    /// Sets a service's volume, kept within 0 to 1. Returns whether it changed.
+    pub fn is_on(&self, svc: Svc) -> bool {
+        match svc {
+            Svc::Ytm => self.ytm_on,
+            Svc::Spotify => self.spotify_on,
+            Svc::SoundCloud => self.soundcloud_on,
+        }
+    }
+
+    /// Switches a service on or off. Returns whether it changed: the last one stays on.
+    pub fn set_on(&mut self, svc: Svc, on: bool) -> bool {
+        if self.is_on(svc) == on || (!on && !svc.others().any(|s| self.is_on(s))) {
+            return false;
+        }
+        match svc {
+            Svc::Ytm => self.ytm_on = on,
+            Svc::Spotify => self.spotify_on = on,
+            Svc::SoundCloud => self.soundcloud_on = on,
+        }
+        true
+    }
+
+    /// Sets a service's volume, kept within 0 to [`MAX_VOLUME`]. Returns whether it changed.
     pub fn set_volume(&mut self, svc: Svc, v: f64) -> bool {
         let v = clamp_volume(v);
         let slot = match svc {
             Svc::Ytm => &mut self.ytm_volume,
             Svc::Spotify => &mut self.spotify_volume,
+            Svc::SoundCloud => &mut self.soundcloud_volume,
         };
         let changed = *slot != v;
         *slot = v;
@@ -108,8 +141,13 @@ impl Settings {
     fn sanitized(mut self) -> Settings {
         self.ytm_volume = clamp_volume(self.ytm_volume);
         self.spotify_volume = clamp_volume(self.spotify_volume);
-        if !matches!(self.last_service.as_str(), "ytm" | "spotify") {
-            self.last_service = "ytm".into();
+        self.soundcloud_volume = clamp_volume(self.soundcloud_volume);
+        if !Svc::ALL.into_iter().any(|s| self.is_on(s)) {
+            (self.ytm_on, self.spotify_on, self.soundcloud_on) = (true, true, true);
+        }
+        if !Svc::from_key(&self.last_service).is_some_and(|s| self.is_on(s)) {
+            let first = Svc::ALL.into_iter().find(|s| self.is_on(*s)).unwrap_or(Svc::Ytm);
+            self.last_service = first.key().into();
         }
         if let Some(w) = self.window
             && (w.w < 200 || w.h < 150 || w.w > 20_000 || w.h > 20_000)
@@ -124,9 +162,12 @@ impl Settings {
     }
 }
 
-/// 0 to 1 in steps of 1%; anything unreadable means full volume.
+/// The loudest a service goes: twice its own level.
+pub const MAX_VOLUME: f64 = 2.0;
+
+/// 0 to [`MAX_VOLUME`] in steps of 1%; anything unreadable means the site's own level (1).
 fn clamp_volume(v: f64) -> f64 {
-    if v.is_finite() { (v.clamp(0.0, 1.0) * 100.0).round() / 100.0 } else { 1.0 }
+    if v.is_finite() { (v.clamp(0.0, MAX_VOLUME) * 100.0).round() / 100.0 } else { 1.0 }
 }
 
 #[cfg(test)]
@@ -142,8 +183,10 @@ mod tests {
         assert_eq!(s.volume(Svc::Spotify), 0.33);
         assert_eq!(s.volume(Svc::Ytm), 1.0, "the other service is untouched");
         assert!(!s.set_volume(Svc::Spotify, 0.33), "same value: no change");
+        assert!(s.set_volume(Svc::Ytm, 1.5), "above 100%: a boost");
+        assert_eq!(s.volume(Svc::Ytm), 1.5);
         s.set_volume(Svc::Ytm, 7.0);
-        assert_eq!(s.volume(Svc::Ytm), 1.0);
+        assert_eq!(s.volume(Svc::Ytm), 2.0);
         s.set_volume(Svc::Ytm, -1.0);
         assert_eq!(s.volume(Svc::Ytm), 0.0);
         s.set_volume(Svc::Ytm, f64::NAN);
@@ -153,7 +196,7 @@ mod tests {
         let p = d.path().join("settings.json");
         fs::write(&p, br#"{"ytmVolume": 4.5, "spotifyVolume": 0.4}"#).unwrap();
         let (s, _) = Settings::load(&p);
-        assert_eq!((s.ytm_volume, s.spotify_volume), (1.0, 0.4), "out-of-range file value clamped");
+        assert_eq!((s.ytm_volume, s.spotify_volume), (2.0, 0.4), "out-of-range file value clamped");
     }
 
     #[test]
@@ -163,6 +206,34 @@ mod tests {
         assert_eq!(s, Settings::default());
         assert_eq!(note, LoadNote::Missing);
         assert!(s.theme && !s.ad_mute && s.update_check, "defaults: theme on, ad-mute off, update check on");
+    }
+
+    #[test]
+    fn a_file_saved_by_0_7_0_loads_with_soundcloud_on() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let old = r#"{"theme":false,"adMute":true,"updateCheck":false,"closeToTray":true,"miniOnTop":false,"history":false,"songPopup":true,
+            "ytmVolume":0.8,"spotifyVolume":0.4,"lastService":"spotify","lastUpdateCheck":17,"window":{"x":1,"y":2,"w":1100,"h":700,"maximized":true}}"#;
+        fs::write(&p, old).unwrap();
+        let (s, note) = Settings::load(&p);
+        assert_eq!(note, LoadNote::Loaded);
+        let want = Settings {
+            theme: false,
+            ad_mute: true,
+            update_check: false,
+            close_to_tray: true,
+            mini_on_top: false,
+            history: false,
+            song_popup: true,
+            ytm_volume: 0.8,
+            spotify_volume: 0.4,
+            last_service: "spotify".into(),
+            last_update_check: Some(17),
+            window: Some(WindowBounds { x: 1, y: 2, w: 1100, h: 700, maximized: true }),
+            ..Settings::default()
+        };
+        assert_eq!(s, want);
+        assert!(s.is_on(Svc::SoundCloud) && s.volume(Svc::SoundCloud) == 1.0);
     }
 
     #[test]

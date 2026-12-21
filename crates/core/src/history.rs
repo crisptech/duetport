@@ -8,7 +8,7 @@
 
 use crate::protocol::Track;
 use crate::store::{self, LoadNote};
-use crate::svc::Svc;
+use crate::svc::{PerSvc, Svc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -55,6 +55,8 @@ impl Play {
 pub struct Dropped {
     pub ytm_secs: f64,
     pub spotify_secs: f64,
+    #[serde(default)]
+    pub soundcloud_secs: f64,
     pub plays: u64,
 }
 
@@ -79,10 +81,29 @@ pub struct History {
 pub struct Stats {
     pub secs: f64,
     pub plays: u64,
-    pub per_svc: [f64; 2],
+    pub per_svc: PerSvc<f64>,
     pub artists: Vec<(String, f64)>,
-    /// (svc, title, artist, plays)
-    pub songs: Vec<(Svc, String, String, u64)>,
+    pub songs: Vec<TopSong>,
+    pub albums: Vec<TopAlbum>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TopSong {
+    pub svc: Svc,
+    pub title: String,
+    pub artist: String,
+    pub plays: u64,
+    /// The song's own address in its service (the latest one seen), to play it again.
+    pub link: Option<String>,
+}
+
+/// An album, by its name and first artist, across services.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TopAlbum {
+    pub title: String,
+    pub artist: String,
+    pub secs: f64,
+    pub art: Option<String>,
 }
 
 /// Songs are told apart by service, title and artist (case ignored).
@@ -94,6 +115,7 @@ struct SongTally {
     artist: String,
     plays: u64,
     secs: f64,
+    link: Option<String>,
 }
 
 impl History {
@@ -193,6 +215,7 @@ impl History {
             match p.svc {
                 Svc::Ytm => self.dropped.ytm_secs += p.secs,
                 Svc::Spotify => self.dropped.spotify_secs += p.secs,
+                Svc::SoundCloud => self.dropped.soundcloud_secs += p.secs,
             }
             if p.counted() {
                 self.dropped.plays += 1;
@@ -219,12 +242,13 @@ impl History {
     pub fn stats(&self, since: u64) -> Stats {
         let mut s = Stats::default();
         if since == 0 {
-            s.secs = self.dropped.ytm_secs + self.dropped.spotify_secs;
-            s.per_svc = [self.dropped.ytm_secs, self.dropped.spotify_secs];
+            s.per_svc = [self.dropped.ytm_secs, self.dropped.spotify_secs, self.dropped.soundcloud_secs];
+            s.secs = s.per_svc.iter().sum();
             s.plays = self.dropped.plays;
         }
         let mut artists: HashMap<String, (String, f64)> = HashMap::new();
         let mut songs: HashMap<SongKey, SongTally> = HashMap::new();
+        let mut albums: HashMap<(String, String), TopAlbum> = HashMap::new();
         for p in self.plays.iter().filter(|p| p.at >= since) {
             s.secs += p.secs;
             s.per_svc[p.svc.idx()] += p.secs;
@@ -233,14 +257,32 @@ impl History {
             if !artist.is_empty() {
                 artists.entry(artist.to_lowercase()).or_insert_with(|| (artist.to_string(), 0.0)).1 += p.secs;
             }
+            let album = p.album.trim();
+            if !album.is_empty() {
+                let e = albums.entry((album.to_lowercase(), artist.to_lowercase())).or_insert_with(|| TopAlbum {
+                    title: album.to_string(),
+                    artist: artist.to_string(),
+                    secs: 0.0,
+                    art: None,
+                });
+                e.secs += p.secs;
+                // Plays are oldest first: the newest artwork wins.
+                if p.art.is_some() {
+                    e.art.clone_from(&p.art);
+                }
+            }
             let e = songs.entry((p.svc, p.title.to_lowercase(), p.artist.to_lowercase())).or_insert_with(|| SongTally {
                 svc: p.svc,
                 title: p.title.clone(),
                 artist: p.artist.clone(),
                 plays: 0,
                 secs: 0.0,
+                link: None,
             });
             e.secs += p.secs;
+            if p.link.is_some() {
+                e.link.clone_from(&p.link);
+            }
             if p.counted() {
                 s.plays += 1;
                 e.plays += 1;
@@ -252,7 +294,11 @@ impl History {
         s.artists = a;
         let mut t: Vec<SongTally> = songs.into_values().filter(|v| v.plays > 0).collect();
         t.sort_by(|x, y| y.plays.cmp(&x.plays).then_with(|| y.secs.total_cmp(&x.secs)).then_with(|| x.title.cmp(&y.title)));
-        s.songs = t.into_iter().take(TOP).map(|v| (v.svc, v.title, v.artist, v.plays)).collect();
+        s.songs = t.into_iter().take(TOP).map(|v| TopSong { svc: v.svc, title: v.title, artist: v.artist, plays: v.plays, link: v.link }).collect();
+        let mut b: Vec<TopAlbum> = albums.into_values().collect();
+        b.sort_by(|x, y| y.secs.total_cmp(&x.secs).then_with(|| x.title.cmp(&y.title)));
+        b.truncate(TOP);
+        s.albums = b;
         s
     }
 
@@ -260,14 +306,17 @@ impl History {
     pub fn to_json(&self, on: bool, now: u64) -> Value {
         let stats = |since: u64| {
             let s = self.stats(since);
-            json!({
+            let mut v = json!({
                 "secs": s.secs.round(),
                 "plays": s.plays,
-                "ytm": s.per_svc[0].round(),
-                "spotify": s.per_svc[1].round(),
                 "artists": s.artists.iter().map(|(name, secs)| json!({ "name": name, "secs": secs.round() })).collect::<Vec<_>>(),
-                "songs": s.songs.iter().map(|(svc, title, artist, n)| json!({ "svc": svc.key(), "title": title, "artist": artist, "plays": n })).collect::<Vec<_>>(),
-            })
+                "songs": s.songs.iter().map(|t| json!({ "svc": t.svc.key(), "title": t.title, "artist": t.artist, "plays": t.plays, "link": t.link })).collect::<Vec<_>>(),
+                "albums": s.albums.iter().map(|a| json!({ "title": a.title, "artist": a.artist, "secs": a.secs.round(), "art": a.art })).collect::<Vec<_>>(),
+            });
+            for svc in Svc::ALL {
+                v[svc.key()] = json!(s.per_svc[svc.idx()].round());
+            }
+            v
         };
         json!({
             "history": on,
@@ -364,6 +413,30 @@ mod tests {
     }
 
     #[test]
+    fn top_albums_join_services_by_name_and_first_artist() {
+        let mut h = History::default();
+        let mut on = |svc: Svc, title: &str, artist: &str, album: &str, art: Option<&str>, secs: u32, at: u64| {
+            let tr = Track { title: title.into(), artist: artist.into(), album: album.into(), artwork: art.map(Into::into), ..Default::default() };
+            h.begin(svc, &tr, Some(200.0), at);
+            for _ in 0..secs {
+                h.listen(1.0, None, None);
+            }
+        };
+        on(Svc::Ytm, "One", "Band, Guest", "Record", Some("https://i/old.jpg"), 40, 1);
+        on(Svc::Spotify, "Two", "Band", "RECORD", Some("https://i/new.jpg"), 30, 2);
+        on(Svc::Spotify, "Three", "Band", "Record", None, 10, 3);
+        on(Svc::Spotify, "Solo", "Other", "Record", None, 50, 4);
+        on(Svc::SoundCloud, "Upload", "Someone", "", None, 90, 5);
+        let s = h.stats(0);
+        assert_eq!(s.albums.len(), 2, "same name by another artist is another album; no album, no entry");
+        assert_eq!((s.albums[0].title.as_str(), s.albums[0].artist.as_str(), s.albums[0].secs), ("Record", "Band", 80.0));
+        assert_eq!(s.albums[0].art.as_deref(), Some("https://i/new.jpg"), "the newest artwork, not lost to a play without one");
+        assert_eq!((s.albums[1].artist.as_str(), s.albums[1].secs), ("Other", 50.0));
+        let j = h.to_json(true, 10);
+        assert_eq!(j["stats"]["all"]["albums"][0]["title"], "Record");
+    }
+
+    #[test]
     fn stats_per_range_service_artist_and_song() {
         let mut h = History::default();
         let now = 10 * WEEK_SECS;
@@ -374,12 +447,14 @@ mod tests {
         play(&mut h, Svc::Spotify, "Short", "Other", 10, now - 5);
         let w = h.stats(now - WEEK_SECS);
         assert_eq!(w.secs, 145.0);
-        assert_eq!(w.per_svc, [40.0, 105.0]);
+        assert_eq!(w.per_svc, [40.0, 105.0, 0.0]);
         assert_eq!(w.plays, 3, "the 10 s play is listed, not counted");
         assert_eq!(w.artists[0], ("Band".to_string(), 135.0), "'Band, Guest' counts for Band");
         assert_eq!(w.artists[1], ("Other".to_string(), 10.0));
-        assert_eq!(w.songs[0], (Svc::Spotify, "Hit".to_string(), "Band".to_string(), 2));
+        assert_eq!((w.songs[0].svc, w.songs[0].title.as_str(), w.songs[0].artist.as_str(), w.songs[0].plays), (Svc::Spotify, "Hit", "Band", 2));
+        assert_eq!(w.songs[0].link.as_deref(), Some("watch?v=Hit"), "a top song can be played again");
         assert_eq!(w.songs.len(), 2, "songs never counted are left out");
+        assert!(w.albums.is_empty(), "plays without an album make no album");
         let all = h.stats(0);
         assert_eq!((all.secs, all.plays), (185.0, 4));
         let j = h.to_json(true, now);
@@ -435,5 +510,20 @@ mod tests {
         std::fs::write(&p, br#"{"plays":[{"at":1,"svc":"ytm","title":"","secs":9},{"at":1,"svc":"spotify","title":"ok","secs":9}],"later":true}"#).unwrap();
         let (h, _) = History::load(&p);
         assert_eq!(h.len(), 1, "an untitled play is dropped");
+    }
+
+    #[test]
+    fn a_file_saved_by_0_7_0_keeps_its_plays_and_totals() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("history.json");
+        let old = r#"{"plays":[{"at":1000,"svc":"ytm","title":"A","artist":"B","album":"","art":null,"link":"watch?v=abcdefghijk","secs":40.0,"dur":200.0},
+            {"at":2000,"svc":"spotify","title":"C","artist":"D","album":"","art":null,"link":"/track/abcdefgh","secs":60.0,"dur":null}],
+            "dropped":{"ytm_secs":100.0,"spotify_secs":200.0,"plays":9}}"#;
+        std::fs::write(&p, old).unwrap();
+        let (h, note) = History::load(&p);
+        assert_eq!(note, LoadNote::Loaded);
+        assert_eq!(h.len(), 2);
+        let s = h.stats(0);
+        assert_eq!((s.secs, s.per_svc), (400.0, [140.0, 260.0, 0.0]));
     }
 }

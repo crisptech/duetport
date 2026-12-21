@@ -1,4 +1,4 @@
-//! The mixed queue: songs from both services, played one after another.
+//! The mixed queue: songs from every service, played one after another.
 //!
 //! Rules (the user's, 2026-12-18):
 //! - While songs wait, the queue takes over at the natural end of whatever plays: the pages hold
@@ -6,6 +6,7 @@
 //!   its own service. The window never switches service for it.
 //! - A song started by hand plays now; the queue goes on when it ends.
 //! - Ads are never paused, muted or cut by the queue: an ad plays out, then the queue goes on.
+//! - Songs of a service that is switched off stay in the list and are passed over.
 //! - When nothing waits, the playing service carries on with its own autoplay.
 //! - A queued song that does not start is tried once more, then skipped; two in a row stop the
 //!   queue until the user plays one of its songs.
@@ -15,7 +16,7 @@
 use crate::protocol::Track;
 use crate::state::Player;
 use crate::store::{self, LoadNote};
-use crate::svc::Svc;
+use crate::svc::{PerSvc, Svc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -116,6 +117,8 @@ pub struct Queue {
     note: Option<String>,
     /// The track that owned the bar at the last look.
     last: Option<Seen>,
+    /// Services switched off (not saved here).
+    off: PerSvc<bool>,
     /// The panel is open (not saved).
     pub open: bool,
     /// Changed since the last save.
@@ -176,7 +179,21 @@ impl Queue {
 
     /// Songs wait and the queue is running: the pages should hold songs at their end.
     pub fn wants_hold(&self) -> bool {
-        !self.items.is_empty() && !self.stopped
+        self.next_at().is_some() && !self.stopped
+    }
+
+    /// The next song to play: the first one whose service is on.
+    fn next_at(&self) -> Option<usize> {
+        self.items.iter().position(|i| !self.off[i.svc.idx()])
+    }
+
+    /// Switches a service on or off. Its song in progress is dropped with its page.
+    pub fn set_on(&mut self, svc: Svc, on: bool) {
+        self.off[svc.idx()] = !on;
+        if !on {
+            self.now = self.now.take().filter(|n| n.item.svc != svc);
+            self.last = self.last.take().filter(|l| l.0 != svc);
+        }
     }
 
     /// The user paused this service: its queued song is not started again by itself.
@@ -273,16 +290,14 @@ impl Queue {
     }
 
     fn start_next(&mut self, player: &Player, now_ms: u64) -> Vec<Action> {
-        if self.items.is_empty() || self.stopped {
-            return Vec::new();
-        }
-        let item = self.items.remove(0);
+        let Some(i) = self.next_at().filter(|_| !self.stopped) else { return Vec::new() };
+        let item = self.items.remove(i);
         self.start(item, player, now_ms)
     }
 
     /// The user picked a queued song: it plays now (out of its place in the list).
     pub fn play_now(&mut self, id: u32, player: &Player, now_ms: u64) -> Vec<Action> {
-        let Some(i) = self.items.iter().position(|x| x.id == id) else { return Vec::new() };
+        let Some(i) = self.items.iter().position(|x| x.id == id && !self.off[x.svc.idx()]) else { return Vec::new() };
         let item = self.items.remove(i);
         self.failed = 0;
         self.note = None;
@@ -311,7 +326,7 @@ impl Queue {
         if self.now.as_ref().is_none_or(|n| n.phase == Phase::Playing) {
             fx = self.start_next(player, now_ms);
         }
-        if fx.is_empty() && self.now.is_none() && self.items.is_empty() {
+        if fx.is_empty() && self.now.is_none() && self.next_at().is_none() {
             // Last song done: nothing to show as playing from the queue.
             fx = vec![Action::Changed];
         }
@@ -441,6 +456,7 @@ mod tests {
         let link = match svc {
             Svc::Ytm => format!("watch?v={id}"),
             Svc::Spotify => format!("/track/{id}"),
+            Svc::SoundCloud => format!("/artist/{id}"),
         };
         NewItem { svc, link, title: title.into(), artist: "A".into(), art: None }
     }

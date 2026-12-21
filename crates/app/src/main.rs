@@ -1,4 +1,4 @@
-//! Duetport: YouTube Music and Spotify's web player in one window, with one now-playing bar,
+//! Duetport: YouTube Music, Spotify and SoundCloud's web players in one window, with one now-playing bar,
 //! one Windows media-controls entry, a tray icon and a mini player.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -48,7 +48,7 @@ pub enum UserEvent {
     ToastClick,
 }
 
-const HELP: &str = "Duetport: YouTube Music and Spotify's web player in one window.
+const HELP: &str = "Duetport: YouTube Music, Spotify and SoundCloud's web players in one window.
 
 Usage: duetport [options]
 
@@ -203,11 +203,6 @@ fn main() {
     let mut ctx = WebContext::new(Some(data.clone()));
     let frame = views::build_frame(&window, &mut ctx, browser_args(args.keep_media_keys), &proxy, args.fixture).expect("frame view");
     let env = frame.environment();
-    let build = |svc: Svc| views::build_service(&window, env.clone(), &cfgs[svc.idx()], settings.theme, args.fixture, &proxy).expect("service view");
-    let service_views = [build(Svc::Ytm), build(Svc::Spotify)];
-    for svc in Svc::ALL {
-        views::watch_loads(&service_views[svc.idx()], svc, &proxy);
-    }
     log(format!("profile {}", if args.profile.is_some() { "custom" } else { "default" }));
 
     let p = Mutex::new(proxy.clone());
@@ -249,7 +244,7 @@ fn main() {
     let mut app = App {
         window,
         frame,
-        views: service_views,
+        views: [const { None }; Svc::COUNT],
         cfgs,
         env,
         proxy: proxy.clone(),
@@ -266,7 +261,7 @@ fn main() {
         started: process_start,
         window_icon,
         quit: false,
-        ready_logged: [false; 3],
+        ready_logged: Default::default(),
         last_timeline: Instant::now(),
         last_slow_tick: Instant::now(),
         fixture: args.fixture,
@@ -277,7 +272,7 @@ fn main() {
         last_listen: Instant::now(),
         last_pos: None,
         last_history_save: Instant::now(),
-        picks: [None, None],
+        picks: Default::default(),
         settings_dirty: false,
         waking: Default::default(),
         media_started: Default::default(),
@@ -287,12 +282,20 @@ fn main() {
         queue,
         queue_path,
         lyrics: Default::default(),
-        hold_sent: [None, None],
+        hold_sent: Default::default(),
         sleep: Default::default(),
         popup: Default::default(),
         toaster: toast::Toaster::new(&data, proxy.clone()),
         queue_started_ms: None,
     };
+    for svc in Svc::ALL {
+        if app.settings.is_on(svc) {
+            app.load_service(svc);
+        } else {
+            app.sync_service(svc);
+            log(format!("{} is switched off", svc.key()));
+        }
+    }
     app.layout();
     app.show(shown);
     // Duetport opens on Home; the last service is one click (or Esc) away.

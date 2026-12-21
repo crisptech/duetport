@@ -1,7 +1,7 @@
 [package]
 name = "duetport"
-version = "0.7.0"
-description = "Duetport: YouTube Music and Spotify's web player in one window"
+version = "0.8.0"
+description = "Duetport: YouTube Music, Spotify and SoundCloud's web players in one window"
 publish = false
 edition.workspace = true
 license.workspace = true
@@ -55,7 +55,7 @@ publisher = "Crisp Tech"
 copyright = "Copyright (c) 2026 Crisp Tech"
 category = "Music"
 homepage = "https://github.com/crisptech/duetport"
-long-description = "Unofficial. Not affiliated with, endorsed or sponsored by Spotify or YouTube."
+long-description = "Unofficial. Not affiliated with, endorsed or sponsored by Spotify, YouTube or SoundCloud."
 before-packaging-command = "cargo build --release -p duetport"
 out-dir = "../../target/packager"
 binaries = [{ path = "duetport", main = true }]

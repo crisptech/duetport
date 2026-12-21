@@ -10,10 +10,10 @@ use duetport_core::{ServiceConfig, protocol};
 use std::time::Instant;
 use tao::{event_loop::EventLoopProxy, window::Window};
 use webview2_com::{
-    Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2_8, ICoreWebView2Environment},
-    NavigationCompletedEventHandler,
+    Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2_8, ICoreWebView2Environment, ICoreWebView2NewWindowRequestedEventArgs3},
+    NavigationCompletedEventHandler, NewWindowRequestedEventHandler, take_pwstr,
 };
-use windows_core::Interface;
+use windows_core::{Interface, PWSTR};
 use wry::{
     NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
     dpi::{PhysicalPosition, PhysicalSize},
@@ -63,8 +63,31 @@ pub fn build_mini(window: &Window, env: ICoreWebView2Environment, proxy: &EventL
         .build_as_child(window)
 }
 
+/// Who asked for the popup now being decided: wry's handler gives only its address.
+type Opener = std::sync::Arc<std::sync::Mutex<String>>;
+
+/// Notes the address of the frame that asks for each popup. WebView2 calls this in the same event
+/// wry answers a moment later, from the message loop.
+fn watch_openers(v: &WebView, opener: Opener) -> windows_core::Result<()> {
+    let handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+        let source = args.and_then(|a| {
+            let frame = unsafe { a.cast::<ICoreWebView2NewWindowRequestedEventArgs3>().ok()?.OriginalSourceFrameInfo().ok()? };
+            let mut s = PWSTR::null();
+            unsafe { frame.Source(&mut s).ok()? };
+            Some(take_pwstr(s))
+        });
+        *opener.lock().unwrap_or_else(|e| e.into_inner()) = source.unwrap_or_default();
+        Ok(())
+    }));
+    let mut token = 0i64;
+    unsafe { v.webview().add_NewWindowRequested(&handler, &mut token) }
+}
+
+/// `bounds`: the view's real place from the start. SoundCloud measures its sign-in form once, while
+/// it loads, so a view given its size later shows only the top of that form.
 pub fn build_service(
     window: &Window,
+    bounds: Rect,
     env: ICoreWebView2Environment,
     cfg: &ServiceConfig,
     theme: bool,
@@ -74,11 +97,14 @@ pub fn build_service(
     let svc = cfg.svc;
     let p = proxy.clone();
     let popup_cfg = cfg.clone();
+    let opener = Opener::default();
+    let asked_by = opener.clone();
     let last_external = std::sync::Mutex::new(Instant::now() - std::time::Duration::from_secs(10));
     let mut b = WebViewBuilder::new()
         .with_environment(env)
         .with_url(&cfg.url)
         .with_visible(false)
+        .with_bounds(bounds)
         .with_background_color(BG)
         .with_initialization_script(assets::adapter_script(cfg, theme))
         .with_ipc_handler(move |req| {
@@ -86,7 +112,8 @@ pub fn build_service(
             let _ = p.send_event(UserEvent::Page { svc, source, body: req.into_body() });
         })
         .with_new_window_req_handler(move |url, _features| {
-            if protocol::popup_ok(&url, &popup_cfg) {
+            let by = std::mem::take(&mut *asked_by.lock().unwrap_or_else(|e| e.into_inner()));
+            if protocol::popup_ok(&url, &popup_cfg) || protocol::blank_popup_ok(&url, &by, &popup_cfg) {
                 log(format!("popup {} {} allowed (sign-in)", svc.key(), redact(&url)));
                 return NewWindowResponse::Allow;
             }
@@ -97,7 +124,7 @@ pub fn build_service(
                 let ok = crate::winutil::open_url(&url);
                 log(format!("popup {} {} opened in browser={ok}", svc.key(), redact(&url)));
             } else {
-                log(format!("popup {} {} denied", svc.key(), redact(&url)));
+                log(format!("popup {} {} denied (asked by {})", svc.key(), redact(&url), redact(&by)));
             }
             NewWindowResponse::Deny
         })
@@ -105,7 +132,11 @@ pub fn build_service(
     if fixture {
         b = b.with_custom_protocol("fixture".into(), |_id, req| assets::serve(assets::fixture_file, req));
     }
-    b.build_as_child(window)
+    let v = b.build_as_child(window)?;
+    if let Err(e) = watch_openers(&v, opener) {
+        log(format!("{}: popup watch not set: {e}", svc.key()));
+    }
+    Ok(v)
 }
 
 /// Reports how each top-level navigation of a service view ended, so a page that could not be

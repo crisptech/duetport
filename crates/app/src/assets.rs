@@ -16,8 +16,10 @@ macro_rules! asset {
 const COMMON_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/adapters/common.js"));
 const YTM_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/adapters/ytm.js"));
 const SPOTIFY_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/adapters/spotify.js"));
+const SOUNDCLOUD_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/adapters/soundcloud.js"));
 const YTM_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/themes/ytm.css"));
 const SPOTIFY_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/themes/spotify.css"));
+const SOUNDCLOUD_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/themes/soundcloud.css"));
 
 fn mime(path: &str) -> &'static str {
     // A path with no extension is a page address (the stand-in's `watch`).
@@ -37,6 +39,7 @@ pub fn frame_file(path: &str) -> Option<&'static [u8]> {
         "index.html" => asset!("frame/index.html"),
         "frame.css" => asset!("frame/frame.css"),
         "frame.js" => asset!("frame/frame.js"),
+        "services.js" => asset!("frame/services.js"),
         "mini.html" => asset!("frame/mini.html"),
         "mini.css" => asset!("frame/mini.css"),
         "mini.js" => asset!("frame/mini.js"),
@@ -50,6 +53,8 @@ pub fn fixture_file(path: &str) -> Option<&'static [u8]> {
         "index.html" | "service.html" | "watch" => asset!("fixture/service.html"),
         "fixture.css" => asset!("fixture/fixture.css"),
         "fixture.js" => asset!("fixture/fixture.js"),
+        "soundcloud.js" => asset!("fixture/soundcloud.js"),
+        "n/pages/standby" => asset!("fixture/standby.html"),
         "art-1.svg" => asset!("fixture/art-1.svg"),
         "art-2.svg" => asset!("fixture/art-2.svg"),
         "art-3.svg" => asset!("fixture/art-3.svg"),
@@ -78,6 +83,7 @@ pub fn adapter_script(cfg: &ServiceConfig, theme: bool) -> String {
     let (svc_js, css) = match cfg.svc {
         Svc::Ytm => (YTM_JS, YTM_CSS),
         Svc::Spotify => (SPOTIFY_JS, SPOTIFY_CSS),
+        Svc::SoundCloud => (SOUNDCLOUD_JS, SOUNDCLOUD_CSS),
     };
     let c = json!({ "svc": cfg.svc.key(), "hosts": cfg.hosts, "theme": theme, "css": css });
     format!("{}({c}, {});", COMMON_JS.trim_end().trim_end_matches(';'), svc_js.trim_end().trim_end_matches(';'))
@@ -106,7 +112,7 @@ mod tests {
         }
         let html = std::str::from_utf8(fixture_file("service.html").unwrap()).unwrap();
         for r in html.split('"').filter(|s| s.ends_with(".css") || s.ends_with(".js")) {
-            assert!(fixture_file(r).is_some(), "fixture references {r}");
+            assert!(fixture_file(r.trim_start_matches('/')).is_some(), "fixture references {r}");
         }
     }
 

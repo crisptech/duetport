@@ -101,6 +101,13 @@ pub fn popup_ok(url: &str, cfg: &ServiceConfig) -> bool {
     matches!(scheme_host(url), Some((s, h)) if s == "https" && cfg.popup_hosts.contains(&h))
 }
 
+/// SoundCloud's sign-in opens an empty window first and sends it to Google or Apple a moment later.
+/// An empty popup is allowed only when the frame asking for it (`opener`, its address) is itself a
+/// sign-in page, so an ad frame cannot open one.
+pub fn blank_popup_ok(url: &str, opener: &str, cfg: &ServiceConfig) -> bool {
+    matches!(url, "" | "about:blank") && cfg.svc == Svc::SoundCloud && popup_ok(opener, cfg)
+}
+
 fn text(v: &Value) -> String {
     let s = v.as_str().unwrap_or("").trim();
     s.chars().take(MAX_TEXT).collect()
@@ -130,7 +137,7 @@ fn pick_artwork(list: &Value) -> Option<String> {
             .get("sizes")
             .and_then(Value::as_str)
             .and_then(|s| s.split(['x', 'X']).next())
-            .and_then(|w| w.trim().parse::<u32>().ok())
+            .and_then(|w| w.trim().trim_start_matches('t').parse::<u32>().ok()) // SoundCloud: t300x300
             .unwrap_or(0);
         let score = (w as i64 - 300).unsigned_abs() as u32;
         if best.as_ref().is_none_or(|(b, _)| score < *b) {
@@ -144,8 +151,9 @@ fn pick_artwork(list: &Value) -> Option<String> {
 pub const MAX_PICKS: usize = 12;
 
 /// A track link as the services write them, and nothing else: YouTube Music
-/// `watch?v=<11-ish id>`, Spotify `/track/<id>` or `/episode/<id>`. Anything else is `None`, so
-/// a page can never make the app open an arbitrary address.
+/// `watch?v=<11-ish id>`, Spotify `/track/<id>` or `/episode/<id>`, SoundCloud `/<user>/<track>`
+/// (and not one of its own pages). Anything else is `None`, so a page can never make the app
+/// open an arbitrary address.
 pub fn track_link(svc: Svc, s: &str) -> Option<String> {
     let id_ok = |id: &str, extra: &[char]| (6..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(&c));
     match svc {
@@ -157,20 +165,32 @@ pub fn track_link(svc: Svc, s: &str) -> Option<String> {
             let id = s.strip_prefix("/track/").or_else(|| s.strip_prefix("/episode/"))?;
             id_ok(id, &[]).then(|| s.to_string())
         }
+        Svc::SoundCloud => {
+            let slug = |p: &str| (1..=255).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+            let (user, track) = s.strip_prefix('/')?.split_once('/')?;
+            // SoundCloud's own pages, and the tabs of a user's page.
+            const PAGES: &[&str] = &[
+                "charts", "discover", "feed", "jobs", "library", "login", "logout", "messages", "notifications", "pages", "people", "popular", "search", "settings", "signin", "signup", "stations",
+                "stream", "tags", "terms-of-use", "upload", "you",
+            ];
+            const TABS: &[&str] = &["albums", "comments", "followers", "following", "likes", "popular-tracks", "reposts", "sets", "spotlight", "stats", "toptracks", "tracks"];
+            (slug(user) && slug(track) && !PAGES.contains(&user) && !TABS.contains(&track)).then(|| s.to_string())
+        }
     }
 }
 
 /// A song link as a page lists it, cut down to the plain track link: YouTube Music's
-/// `watch?v=<id>&list=..` keeps only the id, Spotify's `/track/<id>?si=..` drops the query.
+/// `watch?v=<id>&list=..` keeps only the id, Spotify's `/track/<id>?si=..` and
+/// SoundCloud's `/<user>/<track>?in=..` drop the query.
 /// Anything that is not a song or episode link of that service is `None`.
 pub fn song_link(svc: Svc, s: &str) -> Option<String> {
     if s.len() > MAX_URL {
         return None;
     }
-    let s = s.trim_start_matches("https://music.youtube.com/").trim_start_matches("https://open.spotify.com");
+    let s = s.trim_start_matches("https://music.youtube.com/").trim_start_matches("https://open.spotify.com").trim_start_matches("https://soundcloud.com");
     let plain = match svc {
         Svc::Ytm => s.split('&').next()?,
-        Svc::Spotify => s.split(['?', '#']).next()?,
+        Svc::Spotify | Svc::SoundCloud => s.split(['?', '#']).next()?,
     };
     track_link(svc, plain)
 }
@@ -339,6 +359,8 @@ pub enum FrameCmd {
     /// Duetport's own volume for a service, 0 to 1.
     Volume { svc: Svc, v: f64 },
     Home(Svc),
+    /// Switch a service on or off.
+    Service { svc: Svc, on: bool },
     Setting { name: String, value: bool },
     SettingsPanel(bool),
     /// Open or close Home (which holds the search box).
@@ -352,14 +374,14 @@ pub enum FrameCmd {
     /// Open item `idx` of read `id` of a service's home picks.
     OpenPick { svc: Svc, id: u32, idx: u32 },
     ClearHistory,
-    /// Search both services (already cleaned).
+    /// Search every service that is on (already cleaned).
     Search(String),
     /// The text to search right away (typing paused, or Enter), replacing an older running search.
     SearchNow(String),
     /// Open result `idx` of search `id` in that service.
     Pick { svc: Svc, id: u32, idx: u32 },
     /// A heart in the dock: like the song now playing in `svc` (its own service: that site's
-    /// like button; the other one: list its matches there). `q`: the user's own search text.
+    /// like button; another one: list its matches there). `q`: the user's own search text.
     Like { svc: Svc, q: Option<String> },
     /// Like match `idx` of like list `id`.
     LikePick { id: u32, idx: u32 },
@@ -405,8 +427,9 @@ pub fn parse_frame(body: &str) -> Option<FrameCmd> {
         "next" => FrameCmd::Next(svc()),
         "previous" => FrameCmd::Previous(svc()),
         "mute" => FrameCmd::Mute(svc()?),
-        "volume" => FrameCmd::Volume { svc: svc()?, v: v.get("v")?.as_f64().filter(|x| x.is_finite())?.clamp(0.0, 1.0) },
+        "volume" => FrameCmd::Volume { svc: svc()?, v: v.get("v")?.as_f64().filter(|x| x.is_finite())?.clamp(0.0, crate::settings::MAX_VOLUME) },
         "home" => FrameCmd::Home(svc()?),
+        "service" => FrameCmd::Service { svc: svc()?, on: v.get("on")?.as_bool()? },
         "setting" => FrameCmd::Setting { name: v.get("name")?.as_str()?.to_string(), value: v.get("value")?.as_bool()? },
         "settings" => FrameCmd::SettingsPanel(v.get("open")?.as_bool()?),
         "homePanel" | "searchPanel" => FrameCmd::HomePanel(v.get("open")?.as_bool()?),
@@ -468,6 +491,18 @@ pub fn parse_frame(body: &str) -> Option<FrameCmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_popups_only_from_the_sign_in_frame() {
+        let sc = ServiceConfig::real(Svc::SoundCloud);
+        assert!(blank_popup_ok("about:blank", "https://secure.soundcloud.com/web-auth?x=1", &sc));
+        assert!(!blank_popup_ok("about:blank", "https://gum.criteo.com/syncframe", &sc), "an ad frame");
+        assert!(!blank_popup_ok("about:blank", "http://secure.soundcloud.com/", &sc), "not https");
+        assert!(!blank_popup_ok("about:blank", "about:srcdoc", &sc));
+        assert!(!blank_popup_ok("about:blank", "", &sc), "unknown opener");
+        assert!(!blank_popup_ok("https://ads.example/", "https://secure.soundcloud.com/", &sc), "not empty");
+        assert!(!blank_popup_ok("about:blank", "https://accounts.google.com/", &ServiceConfig::real(Svc::Ytm)), "only SoundCloud needs it");
+    }
 
     #[test]
     fn lyrics_are_parsed_and_bounded() {
@@ -773,7 +808,8 @@ mod tests {
     #[test]
     fn parses_volume() {
         assert_eq!(parse_frame(r#"{"cmd":"volume","svc":"spotify","v":0.4}"#), Some(FrameCmd::Volume { svc: Svc::Spotify, v: 0.4 }));
-        assert_eq!(parse_frame(r#"{"cmd":"volume","svc":"ytm","v":3}"#), Some(FrameCmd::Volume { svc: Svc::Ytm, v: 1.0 }));
+        assert_eq!(parse_frame(r#"{"cmd":"volume","svc":"ytm","v":1.5}"#), Some(FrameCmd::Volume { svc: Svc::Ytm, v: 1.5 }), "a boost");
+        assert_eq!(parse_frame(r#"{"cmd":"volume","svc":"ytm","v":3}"#), Some(FrameCmd::Volume { svc: Svc::Ytm, v: 2.0 }));
         assert_eq!(parse_frame(r#"{"cmd":"volume","svc":"ytm","v":-2}"#), Some(FrameCmd::Volume { svc: Svc::Ytm, v: 0.0 }));
         assert_eq!(parse_frame(r#"{"cmd":"volume","svc":"ytm","v":"loud"}"#), None);
         assert_eq!(parse_frame(r#"{"cmd":"volume","v":0.5}"#), None, "needs a service");

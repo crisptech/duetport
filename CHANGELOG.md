@@ -4,6 +4,23 @@ All notable changes to Duetport are listed here. Versions follow [Semantic Versi
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-21
+
+SoundCloud as a third service, one heart, one volume center.
+
+- SoundCloud next to YouTube Music and Spotify: in the sidebar, search (a third column), Home (its card, picks and listening stats), the mixed queue, the player dock, the mini player, the tray and Windows media controls. Sign in with your own account in its page. A free account plays full songs with ads; songs that need SoundCloud Go+ are marked in the search results. SoundCloud shows no lyrics, and the lyrics panel says so. Tried on the real site (muted): 20 of 20 songs started, after a median 2.8 s and at most 5.3 s when no ad came first; 10 of 10 paused songs asked for again played from their start; 20 of 20 jumps landed within 0.01 s of the chosen place; 20 of 20 queue hand-offs in and out of SoundCloud went through (next song after a median 1.2 s into SoundCloud, 0.4 s from it into YouTube Music, 2.6 s into Spotify); its songs were paused at most 0.22 s before their end, and no site started a song of its own. Duetport's in-page **+** showed on all 45 playable song rows sampled, over no button or link.
+- A switch per service in Settings. A service that is off is not loaded at all and is gone from the sidebar, search, Home, the hearts and the volume center; you stay signed in to it. At least one stays on.
+- One heart in the dock and the mini player, in the color of the service that is playing. Point at it (or reach it with Tab) and the other services' hearts slide out to its left, over the song's title.
+- One speaker in the dock in place of a speaker per service. It is for the service in the dock (scroll on it to change that one's volume); click it for the volume center, with every service's mute, level and "muted during an ad".
+- Volume up to 200% for each service. Past 100% Duetport raises the page's own sound, and a limiter holds loud songs back to keep distortion down; at 100% or less the sound is untouched. Signal level measured on the real sites at 200%: YouTube Music and Spotify 2.1 times the page's own, SoundCloud 1.6 times on a song that was already near the maximum.
+- Home's **Your listening** has **Top albums** next to top artists and songs. Click a song there to play it again, or an artist or album to look it up in every service.
+- A hidden or minimised service no longer slows down after 5 minutes: Duetport switches off the browser engine's once-a-minute limit on hidden pages, which made SoundCloud stop between parts of a song. In 11 minutes minimised: no stops, against 5 before.
+- Fixed: a heart for another service found no songs. YouTube Music moved its like into each song's menu, and Spotify shows a song's like button only on a page that is drawn, which a hidden page is not (both seen 2026-12-20). It lists 5 matches on each site again (0 before).
+- Fixed: closing the list of matches and pressing a heart again right away could search forever, because the service's page was still stepping back. In a test of quick presses 5 of 10 lists found songs before, 20 of 20 now.
+- Fixed: the sleep timer's choices could be hidden behind a service's page. They now open inside the dock.
+
+134 unit tests and 199 built-in self-test checks pass (0.7.0: 129 and 141). Against 0.7.0 (median of 5 interleaved runs on the built-in test pages): with all three services on, the window is ready in 585 ms (495) and uses 324 MB private memory (285); with SoundCloud switched off, 538 ms and 299 MB. Idle CPU 0.02% (0.03%). On the real sites, idle and hidden for over 5 minutes, all three together take 0.08% (0.02% with the browser's limit on hidden pages still on). Installer 1.98 MB (1.94).
+
 ## 0.7.0 - 2026-12-19
 
 Jump within Spotify songs.

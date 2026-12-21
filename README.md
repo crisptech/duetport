@@ -2,64 +2,71 @@
 
 <img src="assets/icon-256.png" alt="" width="72" align="right">
 
-Your YouTube Music and Spotify accounts in one Windows window.
+Your YouTube Music, Spotify and SoundCloud accounts in one Windows window.
 
 Duetport shows each service's own web player, one at a time, inside a single app with a shared
-sidebar, a Home page that searches both and remembers what you play, one queue that mixes songs
-from both, the playing song's lyrics, one player dock, one entry in Windows media controls, a tray icon and a small
-always-on-top player. You sign in with your own accounts. Nothing is downloaded, unlocked or
+sidebar, a Home page that searches them all and remembers what you play, one queue that mixes
+songs from all of them, the playing song's lyrics, one player dock, one entry in Windows media
+controls, a tray icon and a small always-on-top player. Use all three or switch off the ones you
+do not need. You sign in with your own accounts. Nothing is downloaded, unlocked or
 copied: playback, ads and account limits are exactly what the services' own websites give you.
 
 > **Unofficial.** Duetport is an independent open-source project by Crisp Tech. It is not
-> affiliated with, endorsed by or sponsored by Spotify AB, Google LLC or YouTube. "Spotify",
-> "YouTube" and "YouTube Music" are trademarks of their owners and are used here only to say
+> affiliated with, endorsed by or sponsored by Spotify AB, Google LLC, YouTube or SoundCloud.
+> "Spotify", "YouTube", "YouTube Music" and "SoundCloud" are trademarks of their owners and are used here only to say
 > which websites the app can open.
 
-![Duetport's Home: both services side by side, recently played, listening stats and picks from each service's home (shown with the built-in test pages)](docs/screenshots/home.png)
+![Duetport's Home: the three services side by side, recently played, listening stats and picks from each service's home (shown with the built-in test pages)](docs/screenshots/home.png)
 
-![Searching both services at once (shown with the built-in test pages)](docs/screenshots/search.png)
+![Searching three services at once (shown with the built-in test pages)](docs/screenshots/search.png)
 
 ![The Spotify view while YouTube Music plays a skippable ad: Skip ad in the dock (shown with the built-in test pages)](docs/screenshots/main.png)
 
-![The queue beside Spotify's page: songs from both services, playing one after another (shown with the built-in test pages)](docs/screenshots/queue.png)
+![The queue beside Spotify's page: songs from different services, playing one after another (shown with the built-in test pages)](docs/screenshots/queue.png)
 
-![Liking a YouTube Music song on Spotify: the green heart lists Spotify's top matches to pick from (shown with the built-in test pages)](docs/screenshots/likes.png)
+![Liking a YouTube Music song on Spotify: the other services' hearts slide out beside the playing one's, and the green heart lists Spotify's top matches to pick from (shown with the built-in test pages)](docs/screenshots/likes.png)
 
 ![The lyrics beside Spotify's page, with the line being sung lit (shown with the built-in test pages and made-up lyrics)](docs/screenshots/lyrics.png)
 
-<img src="docs/screenshots/mini.png" alt="The mini player, with a heart for each service" width="416">
+<img src="docs/screenshots/mini.png" alt="The mini player, with its heart for the playing service" width="416">
 
 ## Features
 
-- **Both services, one window.** Switch between YouTube Music and Spotify from the sidebar. Both
-  stay loaded and signed in, so switching is instant and the hidden one keeps playing.
+- **Three services, one window.** Switch between YouTube Music, Spotify and SoundCloud from the
+  sidebar. They stay loaded and signed in, so switching is instant and a hidden one keeps playing.
+- **Only the services you use.** Each one has a switch in Settings. A service that is off is not
+  loaded at all, so it takes no memory, and it is gone from the sidebar, search, Home, the hearts
+  and the volume center. You stay signed in to it. At least one stays on.
 - **Home.** Duetport opens on Home: one card per service with what it is playing (and its own
-  play button), **Jump back in** with the songs you played lately in either service, **Your
-  listening** (time this week or all time, split by service, top artists and songs) and picks from
-  each service's own home page.
-- **Search both at once, as you type.** The search box at the top of Home (Ctrl+K) runs what you
-  have typed so far in each service's own search and shows both result lists side by side in one
-  scrolling page, updating as you type. Filter by songs, albums, artists, playlists or podcasts,
+  play button), **Jump back in** with the songs you played lately in any service, **Your
+  listening** (time this week or all time, split by service, top artists, albums and songs; click a
+  song to play it again, or an artist or album to look it up everywhere) and picks from each
+  service's own home page.
+- **Search them all at once, as you type.** The search box at the top of Home (Ctrl+K) runs what you
+  have typed so far in each service's own search and shows the result lists side by side in one
+  scrolling page (one under the other in a narrow window), updating as you type. Filter by songs, albums, artists, playlists or podcasts,
   and move through results with the arrow keys. Explicit songs carry the services' own E mark.
+  SoundCloud songs that need SoundCloud Go+ say so.
   Pick a song to play it, or an album, artist or playlist to open it, in its own service.
   Playback keeps going while you search.
 - **One player dock** with artwork, title, artist, progress and play/pause, next and previous
   for whichever service is playing, tinted in that service's color. Drag the progress bar (or use
   the arrow keys on it) to jump within the song. During an ad the bar only shows progress.
-- **Like songs from the dock, in either service.** Next to the song are two hearts: red for
-  YouTube Music, green for Spotify. The heart of the service that is playing likes the song there
-  (the site's own like button). The other heart looks the song up in the other service and lists
-  its top 5 song matches; you pick which one to like (or change the search words), so a song
-  you hear on YouTube Music can land in your Spotify Liked Songs, and the other way round. A heart
-  is filled when the song is liked there. Duetport never likes anything you did not pick and never
-  removes a like; to unlike, use the service itself. The mini player has the hearts too.
-- **One queue for both services.** Queue songs from YouTube Music and Spotify in any mix and
+- **Like songs from the dock, in any service.** Next to the song is one heart in the color of the
+  service that is playing: red for YouTube Music, green for Spotify, orange for SoundCloud. It
+  likes the song there (the site's own like button). Point at it and the other services' hearts
+  slide out to its left. Each looks the song up in its service and lists the top 5 song matches; you
+  pick which one to like (or change the search words), so a song you hear on YouTube Music can land
+  in your Spotify Liked Songs, and any other way round. A heart is filled when the song is liked
+  there. Duetport never likes anything you did not pick and never removes a like; to unlike, use
+  the service itself. The mini player has the same heart.
+- **One queue for all services.** Queue songs from YouTube Music, Spotify and SoundCloud in any mix and
   they play one after another, each in its own service: near the end of a song Duetport pauses
-  it (about 0.1 s early, so the service does not start a song of its own) and starts the next one
+  it (0.1 to 0.2 s early, so the service does not start a song of its own) and starts the next one
   in whichever service it is from. The window stays where you are; only the dock changes. Add
   songs with the **+** next to a search result (or Shift+Enter on it), the **+** in the dock or
   the mini player for the song playing, or Duetport's **+** that appears on a song row when you
-  point at it inside YouTube Music or Spotify (search, album and playlist pages). The queue panel
+  point at it inside a service's page (search, album and playlist pages). The queue panel
   opens from the dock: drag (or Alt+Up/Down) to reorder, remove, shuffle, clear, or click a song
   to play it now. A song you start yourself plays at once and the queue carries on after it.
   **Next** goes to the queue while songs wait. When the queue runs out, the service playing
@@ -71,7 +78,7 @@ copied: playback, ads and account limits are exactly what the services' own webs
   lyrics as plain text without times, so there you scroll by hand. The panel moves on with the
   song, also when the queue goes from one service to the other. It says so when the service has
   no lyrics for a song (common for videos on YouTube Music) or wants you to sign in first
-  (Spotify). Duetport looks nowhere else for lyrics.
+  (Spotify). SoundCloud shows no lyrics. Duetport looks nowhere else for them.
 - **Sleep timer.** The moon in the dock pauses playback in 15, 30, 45 or 60 minutes, or at the
   end of the song playing.
 - **Song pop-ups (optional, off by default).** When the song changes while Duetport is minimised,
@@ -83,15 +90,17 @@ copied: playback, ads and account limits are exactly what the services' own webs
   dock (and the mini player) shows **Skip ad**, so you notice it from any view. Clicking it tries
   YouTube's Skip button; YouTube currently ignores presses that do not come from you, so Duetport
   then brings up the YouTube Music page with the ad and you press Skip there. When the ad is over
-  you are back where you were. Duetport never skips or blocks an ad by itself. Spotify's free tier
-  has no skippable ads, so the button never shows there.
-- **One at a time.** Starting playback in one service pauses the other.
+  you are back where you were. Duetport never skips or blocks an ad by itself. No skippable
+  ads were seen on Spotify's or SoundCloud's free tiers, so the button does not show there.
+- **One at a time.** Starting playback in one service pauses the others.
 - **Media keys and Windows media controls.** One entry, named Duetport, follows whichever service
   is playing. Keyboard media keys and the taskbar's media flyout control it.
-- **Per-service mute and volume** from the dock, without touching the other service. Click a
-  service's speaker to mute it; hover over it (or use the mouse wheel) for its own volume
-  slider. Each level is remembered and works on top of the site's own volume. On a touch
-  screen, the first tap on a speaker opens its slider and a second tap mutes.
+- **Per-service mute and volume** in one place. The speaker in the dock is for the service in
+  the dock (the mouse wheel on it changes that one's volume); click it for the **volume center**,
+  with a row per service: mute, level and whether an ad is being muted. Each level is remembered
+  and works on top of the site's own volume. Levels go up to **200%** for quiet songs: past the
+  mark in the middle (100%) the sound is boosted, and a limiter holds loud songs back.
+  With one service on, the speaker simply mutes it.
 - **Mute ads (optional, off by default).** Mutes a service while it plays an ad. The ad still
   plays; nothing is blocked. This may be against the services' terms; it is your call.
 - **Listening history (on by default)** for Jump back in and Your listening, kept only on this
@@ -101,8 +110,8 @@ copied: playback, ads and account limits are exactly what the services' own webs
 - **Mini player** that stays on top of other windows (can be turned off).
 - **Light restyle** of each service's page (thin scrollbars, rounded artwork, clearer focus
   rings), with a switch to turn it off.
-- **Its own look.** YouTube Music is red and white and Spotify is green and black everywhere in
-  the app, each shown as a small record that spins while it plays.
+- **Its own look.** YouTube Music is red and white, Spotify green and black and SoundCloud orange
+  and black everywhere in the app, each shown as a small record that spins while it plays.
 - **Keyboard friendly.** Duetport's own controls work from the keyboard with a visible focus
   ring, option groups move with the arrow keys, and song titles, artists and stats can be
   selected and copied (right-click for Copy).
@@ -129,18 +138,21 @@ The installer is not code-signed yet, so Windows SmartScreen may warn the first 
 - Microsoft Edge WebView2 Runtime (part of Windows 11 and of up-to-date Windows 10).
 - Spotify's web player uses the Widevine DRM module that ships inside the WebView2 Runtime.
   Duetport does not add, change or bundle it. Spotify's free tier plays full tracks with ads.
+- SoundCloud plays nothing until you sign in. A free account plays full songs with ads; songs that
+  need SoundCloud Go+ are listed but do not play without it.
 
 ## Using it
 
-- Click **YT Music** or **Spotify** in the sidebar and sign in to each service the first time,
+- Click **YT Music**, **Spotify** or **SoundCloud** in the sidebar and sign in to each service the first time,
   in the page itself. Duetport never sees or stores your passwords.
 - **Home** (top of the sidebar) is where Duetport starts. Click a song in Jump back in to play it
   again in its service; Home stays on screen. Picks from a service's home open there (songs just
   start playing).
 - The dock at the bottom always shows what is playing, whichever service is on screen.
-- **Hearts** (next to the song in the dock and the mini player): press the playing service's
-  heart to like the song there. Press the other service's heart to see its top 5 matches for the
-  song, then click **Like** on the right one. Change the words and press **Search** if the right
+- **The heart** (next to the song in the dock and the mini player): press it to like the song in
+  the service that plays it. Point at it, or reach it with Tab, and the other services' hearts
+  slide out to its left; on a touch screen the first tap does that and a second tap likes. Press another
+  service's heart to see its top 5 matches for the song, then click **Like** on the right one. Change the words and press **Search** if the right
   song is not listed. Esc, the X or a click outside closes the list.
 - **Queue**: press **+** next to a song in the search results (or Shift+Enter on it), the **+** in
   the dock or the mini player for the song playing, or the round **+** that shows on a song row
@@ -150,17 +162,19 @@ The installer is not code-signed yet, so Windows SmartScreen may warn the first 
 - **Lyrics**: the microphone in the dock. The panel takes the queue's place, so one of the two is
   open at a time. Esc (with the panel in use), the X or the button again closes it. With the
   keyboard, Up and Down move between the lines of a Spotify song and Enter jumps to one.
+- **Volume**: the speaker at the right of the dock. Click it for every service's mute and level
+  (0 to 200%); Esc or a click outside closes it.
 - **Sleep timer**: the moon in the dock. It shows the time left while it runs; choose **Off** to
   cancel.
-- **Search** (the box at the top of Home, or Ctrl+K anywhere in the window): start typing and both
+- **Search** (the box at the top of Home, or Ctrl+K anywhere in the window): start typing and the
   lists follow along; no need to press Enter. Use the chips to show only songs, albums, artists,
   playlists or podcasts, the arrow keys to move through results and Enter to pick one. The
   results are what each site's own search page lists, in its own order, so they match what you
   would see there. Each service shows its newest results as soon as it has them, so the faster one
   may be a step ahead. Esc clears the box; Esc again goes back to the service you were in.
-- **Settings** (bottom of the sidebar): restyle, mute ads, listening history (with Clear
+- **Settings** (bottom of the sidebar): which services are on, restyle, mute ads, listening history (with Clear
   history), song pop-ups, close to tray, mini player on top, update check, and buttons to reload
-  either service.
+  a service.
 - If a sign-in ends on a "There was an issue" page, click **Settings > Reload a service** and
   sign in again from the service's home page.
 
@@ -203,7 +217,7 @@ duetport [options]
   quit, which songs you liked from the list) and never removes one.
 - Duetport itself makes only two kinds of requests: the daily update check to `api.github.com`
   (turn it off in Settings) and, only with song pop-ups on, a copy of the playing song's artwork
-  from the service's own image server (YouTube's or Spotify's, the same picture the page shows),
+  from the service's own image server (YouTube's, Spotify's or SoundCloud's, the same picture the page shows),
   because Windows only shows local pictures in notifications. The last 8 are kept in the `cache`
   folder. Everything else is the services' own pages talking to their own servers.
 - Ads are never blocked or skipped by Duetport. The optional setting only mutes a service while
@@ -237,7 +251,7 @@ touch an installed copy's sign-ins. `crates/spike` is the go/no-go spike that pr
 
 Layout: `crates/core` (platform-free logic and its tests), `crates/app` (the Windows app),
 `assets/frame` (sidebar, Home, search, player dock, settings, mini player), `assets/adapters` (scripts that read each
-service's own media data), `assets/themes`, `assets/fixture` (test stand-ins for both services).
+service's own media data), `assets/themes`, `assets/fixture` (test stand-ins for the services).
 
 ## License
 

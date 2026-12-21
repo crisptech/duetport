@@ -74,7 +74,7 @@ pub struct Lyrics {
     failed: bool,
     in_ad: bool,
     /// What each page's current document was last told (watching or not).
-    told: [bool; 2],
+    told: crate::svc::PerSvc<bool>,
     /// Counts changes, so the frame redraws the lines only when they are new ones.
     v: u32,
 }

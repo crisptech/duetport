@@ -13,10 +13,9 @@
   <div class="txt"><div id="title">Nothing playing</div><div id="sub">Duetport</div>
     <div class="track"><div id="fill"></div></div>
   </div>
-  <button id="skip-ad" class="skip" hidden title="Skip with YouTube's own Skip button">Skip ad</button>
+  <button id="skip-ad" class="skip" hidden title="Skip with the service's own Skip button">Skip ad</button>
   <div class="hearts" id="hearts" hidden>
-    <button class="heart" data-svc="ytm" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 20.2l-1.1-1C6.3 15 3.3 12.3 3.3 8.9A4.5 4.5 0 0 1 7.8 4.4c1.6 0 3.1.7 4.2 2 1.1-1.3 2.6-2 4.2-2a4.5 4.5 0 0 1 4.5 4.5c0 3.4-3 6.1-7.6 10.3z"/></svg></button>
-    <button class="heart" data-svc="spotify" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 20.2l-1.1-1C6.3 15 3.3 12.3 3.3 8.9A4.5 4.5 0 0 1 7.8 4.4c1.6 0 3.1.7 4.2 2 1.1-1.3 2.6-2 4.2-2a4.5 4.5 0 0 1 4.5 4.5c0 3.4-3 6.1-7.6 10.3z"/></svg></button>
+    <template data-each><button class="heart" data-svc="{svc}" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 20.2l-1.1-1C6.3 15 3.3 12.3 3.3 8.9A4.5 4.5 0 0 1 7.8 4.4c1.6 0 3.1.7 4.2 2 1.1-1.3 2.6-2 4.2-2a4.5 4.5 0 0 1 4.5 4.5c0 3.4-3 6.1-7.6 10.3z"/></svg></button></template>
   </div>
   <button id="q-add" class="qadd" type="button" hidden title="Add this song to the queue" aria-label="Add this song to the queue"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 6h11M4 11h11M4 16h7M17 13v7M13.5 16.5h7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></button>
   <div class="ctl">
@@ -32,6 +31,7 @@
     <button id="close" title="Close mini player"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path stroke="currentColor" stroke-width="2" d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
 </div>
+<script src="services.js"></script>
 <script src="mini.js"></script>
 </body>
 </html>

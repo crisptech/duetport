@@ -1,4 +1,5 @@
-/* Duetport frame. Two voices: YouTube Music is red and white, Spotify green and black. Anything
+/* Duetport frame. Three voices: YouTube Music is red and white, Spotify green and black, SoundCloud
+   orange and black (dark on its label, so it is not taken for YouTube Music's red). Anything
    that belongs to one service carries its tone through --tone, and --ink is what goes on top of
    that tone (set by [data-svc] on it or an ancestor). */
 :root {
@@ -16,6 +17,8 @@
   --ytm-ink: #ffffff;
   --spo: #1ed760;
   --spo-ink: #000000;
+  --sc: #ff7700;
+  --sc-ink: #1a0b00;
   --tone: #c9c7d6;
   --ink: #0e0e12;
   --dot: #ffffff;
@@ -30,6 +33,7 @@
 /* --ink: the record's label ring and text on the tone; --dot: the record's center. */
 [data-svc="ytm"] { --tone: var(--ytm); --ink: var(--ytm-ink); --dot: #0c0c10; }
 [data-svc="spotify"] { --tone: var(--spo); --ink: var(--spo-ink); --dot: #ffffff; }
+[data-svc="soundcloud"] { --tone: var(--sc); --ink: var(--sc-ink); --dot: #ffffff; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
 body {
@@ -61,6 +65,8 @@ h1, h2, h3 { font-family: var(--display); margin: 0; }
 .scroll::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, 0.26); }
 .wrap { max-width: 1120px; margin: 0 auto; padding: 26px 32px 40px; }
 .wrap.narrow { max-width: 680px; }
+.wrap { container-type: inline-size; }
+body[data-n="3"] .wrap:not(.narrow) { max-width: 1320px; }
 
 /* ---- the record: each service's mark ---- */
 .disc {
@@ -91,7 +97,7 @@ h1, h2, h3 { font-family: var(--display); margin: 0; }
 .brand { padding-bottom: 10px; }
 .svc, .tool {
   position: relative;
-  width: 60px; padding: 8px 0 7px;
+  width: 64px; padding: 8px 0 7px;
   display: flex; flex-direction: column; align-items: center; gap: 5px;
   border-radius: 14px; color: var(--muted);
   transition: background 0.15s, color 0.15s;
@@ -99,14 +105,16 @@ h1, h2, h3 { font-family: var(--display); margin: 0; }
 .svc:hover, .tool:hover { background: var(--card-hi); color: var(--text); }
 .svc.active, .tool.active { color: var(--text); background: var(--card-hi); }
 .svc.active::before, .tool.active::before {
-  content: ""; position: absolute; left: -6px; top: 14px; bottom: 14px;
+  content: ""; position: absolute; left: -4px; top: 14px; bottom: 14px;
   width: 3px; border-radius: 2px; background: var(--tone);
 }
 .tool.active::before { background: var(--text); }
 .svc .disc { width: 30px; height: 30px; }
 .name { font-size: 12px; }
+/* "SoundCloud" is the longest name: it fits the button at this size, never cut or overflowing. */
+.svc .name { font-size: 11px; letter-spacing: -0.01em; max-width: 100%; padding: 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .grow { flex: 1; }
-.update { font-size: 12px; color: #101015; background: var(--good); padding: 6px 0; width: 60px; border-radius: 10px; }
+.update { font-size: 12px; color: #101015; background: var(--good); padding: 6px 0; width: 64px; border-radius: 10px; }
 .update:hover { background: #8df0bd; color: #101015; }
 
 /* ---- content (service views sit on top of this) ---- */
@@ -154,8 +162,8 @@ kbd {
 }
 #search-form:focus-within kbd { visibility: hidden; }
 
-/* ---- home: the two decks ---- */
-.decks { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 6px; }
+/* ---- home: the decks, one per service ---- */
+.decks { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 16px; margin-top: 6px; }
 .deck {
   position: relative; display: flex; align-items: center; gap: 12px;
   min-width: 0; padding: 14px 16px 14px 14px; border-radius: 20px;
@@ -240,7 +248,7 @@ kbd {
 .split { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12.5px; }
 .split b { color: var(--text); font-variant-numeric: tabular-nums; margin-left: 4px; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); margin-right: 7px; vertical-align: 1px; }
-.tops { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 20px; }
+.tops { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 28px; margin-top: 20px; }
 .tops h3 { font-size: 13px; font-weight: 650; color: var(--muted); margin-bottom: 8px; }
 .tops ol { list-style: none; margin: 0; padding: 0; counter-reset: n; }
 .tops li { counter-increment: n; display: flex; align-items: center; gap: 10px; padding: 5px 0; min-width: 0; }
@@ -248,6 +256,14 @@ kbd {
 .tops li .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tops li .t small { color: var(--muted); font-size: 12px; margin-left: 6px; }
 .tops li .n { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; flex: none; }
+/* Each name opens what it names: a song plays again, an artist or album is looked up. */
+.tops li .t { display: flex; align-items: baseline; gap: 6px; }
+.tops .go { min-width: 0; flex: 0 1 auto; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 4px; }
+.tops .go.by { color: var(--muted); font-size: 12px; flex: 0 10 auto; }
+.tops .go:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.tops .go:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.tops li .pic { width: 28px; height: 28px; border-radius: 6px; flex: none; }
+.tops li .pic .disc { width: 18px; height: 18px; }
 .tops li .dot { margin: 0; }
 .tops .none { color: var(--faint); }
 
@@ -260,7 +276,7 @@ kbd {
 .chips button:hover { color: var(--text); border-color: var(--line-hi); }
 .chips button[aria-checked="true"] { background: var(--text); color: #101015; border-color: var(--text); }
 .chips button small { opacity: 0.7; margin-left: 5px; font-variant-numeric: tabular-nums; }
-.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: start; }
+.cols { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 28px; align-items: start; }
 .col { min-width: 0; }
 .col h2 {
   position: sticky; top: 74px; z-index: 2;
@@ -317,6 +333,11 @@ kbd {
 .hint { color: var(--faint); font-size: 12px; text-align: center; margin: 26px 0 0; }
 
 /* ---- settings ---- */
+.switches { display: grid; gap: 10px; flex: none; }
+.switches label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.switches .n { flex: 1; padding-right: 14px; }
+.switches .disc { width: 18px; height: 18px; }
+.switches input:disabled { opacity: 0.45; cursor: default; }
 .settings-head { display: flex; align-items: center; justify-content: space-between; margin: 6px 0 12px; }
 .settings-head h1 { font-size: 30px; font-weight: 650; letter-spacing: -0.02em; }
 .row {
@@ -331,7 +352,7 @@ kbd {
 .deck-retry { flex: none; }
 
 /* Text worth copying can be selected (the rest of the window cannot). */
-#title, #sub, .tops li, .about { user-select: text; -webkit-user-select: text; cursor: text; }
+#title, #sub, .about { user-select: text; -webkit-user-select: text; cursor: text; }
 .menu {
   position: fixed; z-index: 50; min-width: 120px; padding: 4px; border-radius: 10px;
   background: var(--raised); border: 1px solid var(--line-hi); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
@@ -377,11 +398,25 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
 .txt { min-width: 0; }
 #title { font-family: var(--display); font-size: 15.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #sub { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
-/* Hearts: like the playing song in its own service, or find it in the other one. */
-.hearts { display: flex; gap: 2px; flex: none; margin-left: -4px; }
+/* The heart: likes the playing song in its own service. The others slide out to its left, over
+   the end of the song's title (never over the player's controls), so the heart itself never
+   moves away from the pointer. */
+.hearts { position: relative; z-index: 5; display: flex; flex: none; margin-left: -4px; }
+.hearts .more {
+  position: absolute; right: 100%; top: 50%; display: flex; flex-direction: row-reverse; gap: 2px; padding: 2px 0 2px 4px; border-radius: 18px 0 0 18px;
+  background: var(--raised); opacity: 0; pointer-events: none;
+  transform: translate(10px, -50%); clip-path: inset(0 0 0 100%);
+  transition: opacity 0.14s ease, transform 0.18s ease, clip-path 0.18s ease;
+}
+.hearts:is(:hover, .open, .finding, :has(:focus-visible)) .more { opacity: 1; pointer-events: auto; transform: translate(0, -50%); clip-path: inset(0); }
+.hearts:is(:hover, .open, .finding, :has(:focus-visible)):has(.more:not([hidden])) > .heart { background: var(--raised); box-shadow: 0 0 0 2px var(--raised); border-radius: 0 18px 18px 0; }
+.more .heart:hover { background: color-mix(in srgb, var(--tone) 22%, var(--raised)); }
 .heart { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--tone); }
 .heart path { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
 .heart:hover { background: var(--raised); }
+/* A round ring inside the pill the hearts share: outside it, the next heart would cut it open. */
+.heart:focus-visible { outline: none; }
+.heart:focus-visible svg { outline: 2px solid var(--text); outline-offset: 4px; border-radius: 50%; }
 .heart.liked path { fill: currentColor; }
 .heart.busy svg { animation: beat 0.9s ease-in-out infinite; }
 @keyframes beat { 50% { transform: scale(0.8); } }
@@ -464,51 +499,57 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
 .lp-row.liked .lp-state { background: color-mix(in srgb, var(--tone) 16%, transparent); }
 .lp-row.saving .lp-state svg { animation: beat 0.9s ease-in-out infinite; }
 .lp-row:disabled:not(.liked):not(.saving) { opacity: 0.45; }
-/* Per-service sound: click the speaker to mute; hover (or focus) slides out its volume. */
-.mutes { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
-.vol { display: flex; align-items: center; border-radius: 12px; border: 1px solid transparent; transition: background 0.15s; }
-.vol:hover, .vol:focus-within { background: var(--raised); }
-.mute {
-  display: flex; align-items: center; gap: 7px; padding: 7px 9px 7px 8px; border-radius: 12px;
-  color: var(--muted);
+/* Sound: one speaker in the dock for the service there; it opens the volume center, a row per
+   service, laid over the dock's tools (inside the dock, so no service page ever covers it). */
+.mutes { display: flex; justify-content: flex-end; align-items: center; gap: 2px; }
+.vol-btn { color: var(--tone); }
+.vol-btn:hover, .vol-btn.on { background: var(--raised); }
+.vol-btn .cross, .vol .cross { display: none; }
+:is(.vol-btn, .vol).low .w2 { display: none; }
+:is(.vol-btn, .vol).silent :is(.w1, .w2) { display: none; }
+:is(.vol-btn, .vol).silent .cross { display: inline; }
+.vol-btn.muted { color: var(--faint); }
+.vol-btn.admuted { color: var(--warn); }
+.vol-center {
+  position: absolute; z-index: 6; right: 38px; top: 50%; transform: translateY(-50%);
+  width: 318px; max-width: calc(100vw - 80px); padding: 3px 6px;
+  display: flex; flex-direction: column; justify-content: center;
+  background: var(--raised); border: 1px solid var(--line-hi); border-radius: 14px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
 }
-.mute .disc { width: 18px; height: 18px; }
-.vol:hover .mute, .mute:focus-visible { color: var(--text); }
-.mute .cross { display: none; }
-.vol.low .w2 { display: none; }
-.vol.silent .w1, .vol.silent .w2 { display: none; }
-.vol.silent .cross { display: inline; }
-.vol.muted { border-color: color-mix(in srgb, var(--tone) 35%, transparent); }
+.vol { display: flex; align-items: center; gap: 8px; height: 24px; }
+.vol .disc { width: 16px; height: 16px; flex: none; }
+.vname { width: 74px; flex: none; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mute { flex: none; width: 26px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); }
+.mute:hover, .mute:focus-visible { color: var(--text); background: var(--card-hi); outline: none; }
 .vol.muted .mute { color: var(--faint); }
 .vol.muted .disc { filter: grayscale(1) brightness(0.6); }
-.vol.admuted .mute { color: var(--warn); }
-.slide {
-  display: flex; align-items: center; width: 0; opacity: 0; overflow: hidden;
-  transition: width 0.18s ease, opacity 0.18s ease;
-}
-.vol:hover .slide, .vol:focus-within .slide, .vol.open .slide { width: 96px; opacity: 1; }
-.vol.open { background: var(--raised); }
-.slide input {
+.vol.admuted .mute, .vol.admuted .pct { color: var(--warn); }
+.vol input {
   --v: 100%;
-  -webkit-appearance: none; appearance: none; width: 82px; height: 20px; margin: 0 12px 0 2px;
+  flex: 1; min-width: 0; -webkit-appearance: none; appearance: none; height: 20px; margin: 0;
   background: transparent; cursor: pointer;
 }
-.slide input:focus-visible { outline: none; }
-.vol:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
-.slide input::-webkit-slider-runnable-track {
+.vol input:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; border-radius: 4px; }
+/* 0 to 200%: the middle notch is the site's own level; past it the sound is boosted. */
+.vol input::-webkit-slider-runnable-track {
   height: 4px; border-radius: 2px;
-  background: linear-gradient(to right, var(--tone) var(--v), rgba(255, 255, 255, 0.16) var(--v));
+  background:
+    linear-gradient(to right, transparent calc(50% - 1px), rgba(255, 255, 255, 0.45) calc(50% - 1px), rgba(255, 255, 255, 0.45) calc(50% + 1px), transparent calc(50% + 1px)),
+    linear-gradient(to right, var(--tone) var(--v), rgba(255, 255, 255, 0.16) var(--v));
 }
-.vol.muted .slide input::-webkit-slider-runnable-track {
+.vol.muted input::-webkit-slider-runnable-track {
   background: linear-gradient(to right, var(--faint) var(--v), rgba(255, 255, 255, 0.16) var(--v));
 }
-.slide input::-webkit-slider-thumb {
-  -webkit-appearance: none; appearance: none; width: 13px; height: 13px; margin-top: -4.5px;
+.vol.boosted .pct { color: var(--text); font-weight: 650; }
+.vol input::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 12px; height: 12px; margin-top: -4px;
   border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
+.pct { width: 38px; flex: none; text-align: right; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 
 /* ---- dock tools: add to queue, sleep timer, queue ---- */
-.dtools { display: flex; align-items: center; gap: 2px; margin-right: 4px; }
+.dtools { display: flex; align-items: center; gap: 2px; }
 .round.sm { width: 34px; height: 34px; position: relative; }
 .round.on { color: var(--text); }
 .tag {
@@ -521,9 +562,18 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
 #sleep-left { position: static; min-width: 0; height: auto; padding: 0; background: none; color: inherit; font-size: 12px; font-weight: 650; line-height: 1; }
 .round.flash { animation: flash 0.9s ease; }
 @keyframes flash { 30% { color: var(--good); background: color-mix(in srgb, var(--good) 16%, transparent); } }
-.sleep-menu { position: fixed; z-index: 30; min-width: 200px; }
-.menu-h { margin: 4px 12px 6px; color: var(--muted); font-size: 12px; }
-.menu button[aria-checked="true"]::after { content: "\2713"; float: right; color: var(--good); }
+/* The sleep timer's choices open inside the dock too, as two rows of three. */
+.sleep-menu {
+  position: absolute; z-index: 6; right: 38px; top: 50%; transform: translateY(-50%);
+  display: grid; grid-template-columns: auto repeat(3, 72px); grid-template-rows: 30px 30px; gap: 4px; align-items: center;
+  padding: 5px 6px; background: var(--raised); border: 1px solid var(--line-hi); border-radius: 14px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+}
+.sleep-menu .menu-h { grid-row: 1 / span 2; margin: 0 6px 0 4px; color: var(--muted); font-size: 11.5px; line-height: 1.25; }
+.sleep-menu button { height: 30px; border-radius: 8px; font-size: 12px; white-space: nowrap; color: var(--muted); }
+.sleep-menu button:hover, .sleep-menu button:focus-visible { background: var(--card-hi); color: var(--text); outline: none; }
+.sleep-menu button:focus-visible { box-shadow: inset 0 0 0 2px var(--text); }
+.sleep-menu button[aria-checked="true"] { color: #101015; background: var(--good); font-weight: 650; }
 
 /* ---- search: add a song to the queue ---- */
 .hits li.can-add { display: flex; align-items: center; gap: 2px; }
@@ -600,7 +650,8 @@ body.q-beside #home, body.q-beside #settings, body.q-beside #placeholder { right
 }
 
 @media (max-width: 980px) {
-  .decks, .cols, .tops { grid-template-columns: 1fr; }
+  .decks, .cols { grid-auto-flow: row; }
+  .tops { grid-template-columns: 1fr; }
   .col h2 { position: static; }
   .dock { grid-template-columns: minmax(200px, 1fr) minmax(220px, 1fr) auto; gap: 12px; }
 }
@@ -611,9 +662,31 @@ body.q-beside #home, body.q-beside #settings, body.q-beside #placeholder { right
   .transport { min-width: 0; }
   #sleep-left { display: none; } /* the time left is in the button's tooltip */
   #sleep-btn.on { padding: 0 8px; }
-  .vol:hover .slide, .vol:focus-within .slide, .vol.open .slide { width: 64px; }
+}
+/* Three services: by the room the page has (the queue may be open beside it), not the window's. */
+@container (max-width: 1100px) {
+  body[data-n="3"] .decks { gap: 10px; }
+  body[data-n="3"] .deck { padding: 10px 12px 10px 10px; gap: 8px; }
+  body[data-n="3"] .deck-open { gap: 12px; }
+  body[data-n="3"] .deck-art { width: 60px; height: 60px; border-radius: 12px; }
+  body[data-n="3"] .deck-art .disc { width: 42px; height: 42px; }
+  body[data-n="3"] .deck-title { font-size: 16px; }
+  body[data-n="3"] .deck-play { width: 40px; height: 40px; }
+  body[data-n="3"] .cols { gap: 16px; }
+  body[data-n="3"] .hit.top { padding: 12px; gap: 12px; }
+  body[data-n="3"] .hit.top .pic { width: 64px; height: 64px; }
+  body[data-n="3"] .hit.top .t { font-size: 16px; }
+}
+@container (max-width: 820px) {
+  body[data-n="3"] .decks, body[data-n="3"] .cols { grid-auto-flow: row; }
+}
+/* Six buttons in the rail: icons only a little sooner. */
+@media (max-height: 640px) {
+  body[data-n="3"] #side { gap: 2px; padding-top: 8px; }
+  body[data-n="3"] #side .name { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .hearts .more { transition: none; }
   .disc, .eq b, .spinner { animation: none !important; }
   .ly-lines.timed > * { transition: none; }
 }

@@ -39,12 +39,17 @@ struct Step {
     check: fn(&App, &Ctx, u64) -> Result<(), String>,
 }
 
+/// The view of a service the checks need: it is on in the self-test unless a check says otherwise.
+fn view_of(app: &App, s: Svc) -> &wry::WebView {
+    app.view(s).expect("the service is on")
+}
+
 fn title(app: &App, s: Svc) -> String {
     app.player.get(s).meta.as_ref().map(|t| t.title.clone()).unwrap_or_default()
 }
 
 fn muted(app: &App, s: Svc) -> bool {
-    views::is_muted(app.view(s)).unwrap_or(false)
+    views::is_muted(view_of(app, s)).unwrap_or(false)
 }
 
 fn eval_into(view: &wry::WebView, app: &App, key: &str, js: &str) {
@@ -56,17 +61,17 @@ fn eval_into(view: &wry::WebView, app: &App, key: &str, js: &str) {
 }
 
 fn fixture_ad(app: &App, s: Svc, secs: u32) {
-    let _ = app.view(s).evaluate_script(&format!("window.__fixture && window.__fixture.ad({secs})"));
+    let _ = view_of(app, s).evaluate_script(&format!("window.__fixture && window.__fixture.ad({secs})"));
 }
 
 /// An ad whose own Skip button shows after 1.5 s (YouTube Music's kind).
 fn fixture_skippable_ad(app: &App, s: Svc, secs: u32) {
-    let _ = app.view(s).evaluate_script(&format!("window.__fixture && window.__fixture.ad({secs}, true)"));
+    let _ = view_of(app, s).evaluate_script(&format!("window.__fixture && window.__fixture.ad({secs}, true)"));
 }
 
 /// A skippable ad whose Skip button ignores scripted presses (what YouTube's own button did).
 fn fixture_strict_ad(app: &App, s: Svc, secs: u32) {
-    let _ = app.view(s).evaluate_script(&format!("window.__fixture && window.__fixture.ad({secs}, 'strict')"));
+    let _ = view_of(app, s).evaluate_script(&format!("window.__fixture && window.__fixture.ad({secs}, 'strict')"));
 }
 
 /// The pick from a service's home with this title: (read id, idx).
@@ -81,7 +86,7 @@ fn pick_titles(app: &App, s: Svc) -> Vec<String> {
 
 /// Is Home's own panel open with both service views hidden?
 fn on_home(app: &App) -> bool {
-    app.search.open && visible(app) == [Some(false), Some(false)]
+    app.search.open && visible(app) == HIDDEN
 }
 
 fn nothing(_: &mut App, _: Ev, _: &mut Ctx) {}
@@ -100,7 +105,7 @@ fn bar_want(title: &str) -> String {
 fn fills_content(a: &App, s: Svc) -> Result<(), String> {
     let size = a.window.inner_size();
     let want = views::rect(main_layout(size.width, size.height, a.window.scale_factor()).content);
-    let got = a.view(s).bounds().ok();
+    let got = view_of(a, s).bounds().ok();
     ok_if(got.as_ref().is_some_and(|g| g.position == want.position && g.size == want.size), || format!("{got:?} want {want:?}"))
 }
 
@@ -128,8 +133,14 @@ fn kinds(app: &App, s: Svc) -> Vec<&'static str> {
     hits(app, s).iter().map(|h| h.kind.key()).collect()
 }
 
-fn visible(app: &App) -> [Option<bool>; 2] {
-    Svc::ALL.map(|s| views::is_visible(app.view(s)))
+/// No service page on screen; just this one.
+const HIDDEN: [Option<bool>; Svc::COUNT] = [Some(false); Svc::COUNT];
+fn only(svc: Svc) -> [Option<bool>; Svc::COUNT] {
+    Svc::ALL.map(|s| Some(s == svc))
+}
+
+fn visible(app: &App) -> [Option<bool>; Svc::COUNT] {
+    Svc::ALL.map(|s| views::is_visible(view_of(app, s)))
 }
 
 /// Opens the first result of `kind` from the current search; stashes its title as "want".
@@ -152,11 +163,11 @@ fn type_query(app: &App, q: &str) {
 }
 /// The YouTube Music stand-in's page and search count; both reset if the page reloads.
 const YTM_PAGE_PROBE: &str = "[window.__fixture.state().page, window.__fixture.state().searches]";
-/// Home is up with its two decks, and the picks tiles per service.
-const HOME_PROBE: &str = "[!document.getElementById('home').hidden, document.querySelectorAll('.deck').length, \
+/// Home is up with its decks, and the picks tiles per service.
+const HOME_PROBE: &str = "[!document.getElementById('home').hidden, document.querySelectorAll('.deck:not([hidden])').length, \
 document.querySelectorAll('.picks[data-picks=ytm] .tile').length, document.querySelectorAll('.picks[data-picks=spotify] .tile').length]";
 /// Each deck's title and whether it shows as playing.
-const DECKS_PROBE: &str = "Array.prototype.map.call(document.querySelectorAll('.deck'), function(d){return [d.querySelector('.deck-title').textContent, d.classList.contains('playing')]})";
+const DECKS_PROBE: &str = "Array.prototype.slice.call(document.querySelectorAll('.deck'),0,2).map( function(d){return [d.querySelector('.deck-title').textContent, d.classList.contains('playing')]})";
 /// The dock's Skip ad button is showing.
 const SKIP_PROBE: &str = "!document.getElementById('skip-ad').hidden";
 /// How many boxes on Home scroll (should be one: the page itself), with results showing.
@@ -167,6 +178,10 @@ const DOCK_PROBE: &str = "Math.round(document.getElementById('bar').getBoundingC
 const RECENT_PROBE: &str = "[document.querySelectorAll('#recent .chip').length, document.getElementById('st-ytm').textContent !== '0%', document.getElementById('st-spotify').textContent !== '0%']";
 /// The stand-in's audio after the site sets 50%: [site %, played per mille, our level %].
 const VOLUME_PROBE: &str = "(function(){var a=document.querySelector('#player audio');a.volume=0.5;var s=window.__duetport.sound(a);return [Math.round(s.site*100),Math.round(s.played*1000),Math.round(s.level*100)]})()";
+/// The stand-in's audio with our boost: [played per mille, level %, boost gains, limiter on, routed, playing].
+const BOOST_PROBE: &str = "(function(){var a=document.querySelector('#player audio'),s=window.__duetport.sound(a);return [Math.round(s.played*1000),Math.round(s.level*100),s.boost.join(),s.limited,s.routed,!a.paused]})()";
+/// Our boost's audio context and the stand-in's audio: [context state, playing].
+const BOOST_CTX_PROBE: &str = "(function(){var a=document.querySelector('#player audio');return [window.__duetport.sound(a).ctx,!a.paused]})()";
 /// The dock's volume sliders.
 const VOLUME_UI_PROBE: &str = "['ytm','spotify'].map(function(k){return document.querySelector('.vol[data-svc='+k+'] input').value})";
 /// The stand-in's audio position, in seconds.
@@ -254,7 +269,7 @@ fn queue_hit(a: &mut App, t: Ev, svc: Svc, k: usize) {
 
 /// Moves a stand-in page's song to 2.5 s before its end.
 fn near_end(a: &App, s: Svc) {
-    let _ = a.view(s).evaluate_script("(function(){var a=document.querySelector('#player audio');a.currentTime=Math.max(0,a.duration-2.5)})()");
+    let _ = view_of(a, s).evaluate_script("(function(){var a=document.querySelector('#player audio');a.currentTime=Math.max(0,a.duration-2.5)})()");
 }
 
 fn playing(a: &App, s: Svc) -> bool {
@@ -298,16 +313,16 @@ fn steps() -> Vec<Step> {
             },
         },
         Step {
-            name: "opens on Home: both service views hidden, two decks up",
+            name: "opens on Home: every service view hidden, a deck for each",
             timeout_ms: 5_000,
             action: |a, _, _| eval_into(&a.frame, a, "home", HOME_PROBE),
             check: |a, c, ms| {
                 ok_if(on_home(a), || format!("open={} {:?}", a.search.open, visible(a)))?;
                 let got = c.scripts.get("home").cloned().unwrap_or_default();
-                if !got.starts_with("[true,2,") && ms % 1000 < 200 {
+                if !got.starts_with("[true,3,") && ms % 1000 < 200 {
                     eval_into(&a.frame, a, "home", HOME_PROBE);
                 }
-                ok_if(got.starts_with("[true,2,"), || got)
+                ok_if(got.starts_with("[true,3,"), || got)
             },
         },
         Step {
@@ -317,7 +332,7 @@ fn steps() -> Vec<Step> {
             check: |a, c, ms| {
                 let (y, s) = (pick_titles(a, Svc::Ytm), pick_titles(a, Svc::Spotify));
                 ok_if(y == ["Fixture Two", "Home album", "Fixture mix", "Test tones"] && s == ["Home album", "Daily fixture mix", "Test tones", "Fixture Two"], || format!("ytm={y:?} spotify={s:?}"))?;
-                probe_until(&a.frame, a, c, ms, "home", HOME_PROBE, "[true,2,4,4]")
+                probe_until(&a.frame, a, c, ms, "home", HOME_PROBE, "[true,3,4,4]")
             },
         },
         Step {
@@ -328,13 +343,13 @@ fn steps() -> Vec<Step> {
                 if let Some((id, idx)) = pick_of(a, Svc::Spotify, "Home album") {
                     a.handle(FrameCmd::OpenPick { svc: Svc::Spotify, id, idx }, false, t);
                 }
-                eval_into(a.view(Svc::Spotify), a, "spPage", SPOTIFY_PAGE_PROBE);
+                eval_into(view_of(a, Svc::Spotify), a, "spPage", SPOTIFY_PAGE_PROBE);
             },
             check: |a, c, ms| {
-                ok_if(!a.search.open && visible(a) == [Some(false), Some(true)], || format!("open={} {:?}", a.search.open, visible(a)))?;
+                ok_if(!a.search.open && visible(a) == only(Svc::Spotify), || format!("open={} {:?}", a.search.open, visible(a)))?;
                 // Opening a pick also lets the page's player load (a 1 px wake); shown, it is full size.
                 fills_content(a, Svc::Spotify)?;
-                probe_until(a.view(Svc::Spotify), a, c, ms, "spPage", SPOTIFY_PAGE_PROBE, "\"album\"")
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "spPage", SPOTIFY_PAGE_PROBE, "\"album\"")
             },
         },
         Step {
@@ -367,16 +382,16 @@ fn steps() -> Vec<Step> {
         Step {
             name: "its hidden page really plays (the audio moves, not just \"playing\"), then is hidden again",
             timeout_ms: 8_000,
-            action: |a, _, _| eval_into(a.view(Svc::Ytm), a, "moving", MOVING_PROBE),
+            action: |a, _, _| eval_into(view_of(a, Svc::Ytm), a, "moving", MOVING_PROBE),
             check: |a, c, ms| {
                 ok_if(a.player.shown != Svc::Ytm, || "YouTube Music is on screen; this needs it hidden".into())?;
                 let got = c.scripts.get("moving").and_then(|v| v.parse::<f64>().ok());
                 if !got.is_some_and(|t| t > 1.0) && ms % 1000 < 200 {
-                    eval_into(a.view(Svc::Ytm), a, "moving", MOVING_PROBE);
+                    eval_into(view_of(a, Svc::Ytm), a, "moving", MOVING_PROBE);
                 }
                 ok_if(got.is_some_and(|t| t > 1.0), || format!("audio at {got:?} s"))?;
                 ok_if(a.waking[Svc::Ytm.idx()].get().is_none(), || "still shown at 1 px".into())?;
-                ok_if(views::is_visible(a.view(Svc::Ytm)) == Some(false), || "left visible".into())
+                ok_if(views::is_visible(view_of(a, Svc::Ytm)) == Some(false), || "left visible".into())
             },
         },
         Step {
@@ -393,13 +408,13 @@ fn steps() -> Vec<Step> {
             timeout_ms: 5_000,
             action: |a, t, _| {
                 a.handle(FrameCmd::Seek(20.0), false, t);
-                eval_into(a.view(Svc::Ytm), a, "seek", SEEK_PROBE);
+                eval_into(view_of(a, Svc::Ytm), a, "seek", SEEK_PROBE);
             },
             check: |a, c, ms| {
                 ok_if(a.player.now_playing(a.now_ms()).is_some_and(|n| n.can_seek), || "YouTube Music not seekable".into())?;
                 let got = c.scripts.get("seek").and_then(|v| v.parse::<f64>().ok());
                 if !got.is_some_and(|t| (20.0..24.0).contains(&t)) && ms % 1000 < 200 {
-                    eval_into(a.view(Svc::Ytm), a, "seek", SEEK_PROBE);
+                    eval_into(view_of(a, Svc::Ytm), a, "seek", SEEK_PROBE);
                 }
                 ok_if(got.is_some_and(|t| (20.0..24.0).contains(&t)), || format!("page at {got:?} s"))
             },
@@ -431,7 +446,7 @@ fn steps() -> Vec<Step> {
                 }
                 let there = got.is_some_and(|t| (17.0..20.0).contains(&t));
                 if !there && ms % 400 < 200 {
-                    eval_into(a.view(Svc::Spotify), a, "seek", SEEK_PROBE);
+                    eval_into(view_of(a, Svc::Spotify), a, "seek", SEEK_PROBE);
                 }
                 ok_if(there && playing(a, Svc::Spotify), || format!("page at {got:?} s"))
             },
@@ -451,7 +466,7 @@ fn steps() -> Vec<Step> {
             },
             check: |a, c, ms| {
                 ok_if(ms >= 1_200, || "waiting".into())?;
-                probe_until(a.view(Svc::Spotify), a, c, ms, "seek", "[document.querySelector('audio').currentTime, document.querySelector('audio').paused]", "[8.3,true]")?;
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "seek", "[document.querySelector('audio').currentTime, document.querySelector('audio').paused]", "[8.3,true]")?;
                 ok_if(!playing(a, Svc::Spotify), || "playing".into())
             },
         },
@@ -460,7 +475,7 @@ fn steps() -> Vec<Step> {
             timeout_ms: 5_000,
             action: |a, _, c| {
                 c.scripts.remove("seekoff");
-                let _ = a.view(Svc::Spotify).evaluate_script("document.querySelector('[data-testid=playback-progressbar] input').disabled = true");
+                let _ = view_of(a, Svc::Spotify).evaluate_script("document.querySelector('[data-testid=playback-progressbar] input').disabled = true");
             },
             check: |a, c, ms| probe_until(&a.frame, a, c, ms, "seekoff", SEEK_UI_PROBE, "true"),
         },
@@ -469,7 +484,7 @@ fn steps() -> Vec<Step> {
             timeout_ms: 5_000,
             action: |a, _, c| {
                 c.scripts.remove("seekoff");
-                let _ = a.view(Svc::Spotify).evaluate_script("document.querySelector('[data-testid=playback-progressbar] input').disabled = false");
+                let _ = view_of(a, Svc::Spotify).evaluate_script("document.querySelector('[data-testid=playback-progressbar] input').disabled = false");
             },
             check: |a, c, ms| probe_until(&a.frame, a, c, ms, "seekoff", SEEK_UI_PROBE, "false"),
         },
@@ -508,23 +523,23 @@ fn steps() -> Vec<Step> {
             timeout_ms: 4_000,
             action: |a, t, _| {
                 a.handle(FrameCmd::Volume { svc: Svc::Spotify, v: 0.4 }, false, t);
-                eval_into(a.view(Svc::Spotify), a, "vol", VOLUME_PROBE);
+                eval_into(view_of(a, Svc::Spotify), a, "vol", VOLUME_PROBE);
             },
             check: |a, c, ms| {
                 ok_if(a.settings.volume(Svc::Spotify) == 0.4 && a.settings.volume(Svc::Ytm) == 1.0, || format!("{} {}", a.settings.ytm_volume, a.settings.spotify_volume))?;
                 // Site sets 50%: the element plays 0.5 x 0.4 x 0.4 = 8%.
-                probe_until(a.view(Svc::Spotify), a, c, ms, "vol", VOLUME_PROBE, "[50,80,40]")
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "vol", VOLUME_PROBE, "[50,80,40]")
             },
         },
         Step {
             name: "volume: YouTube Music is untouched, and its slider in the dock shows full",
             timeout_ms: 4_000,
             action: |a, _, _| {
-                eval_into(a.view(Svc::Ytm), a, "volY", VOLUME_PROBE);
+                eval_into(view_of(a, Svc::Ytm), a, "volY", VOLUME_PROBE);
                 eval_into(&a.frame, a, "volUi", VOLUME_UI_PROBE);
             },
             check: |a, c, ms| {
-                probe_until(a.view(Svc::Ytm), a, c, ms, "volY", VOLUME_PROBE, "[50,500,100]")?;
+                probe_until(view_of(a, Svc::Ytm), a, c, ms, "volY", VOLUME_PROBE, "[50,500,100]")?;
                 probe_until(&a.frame, a, c, ms, "volUi", VOLUME_UI_PROBE, r#"["100","40"]"#)
             },
         },
@@ -534,12 +549,51 @@ fn steps() -> Vec<Step> {
             action: |a, t, _| {
                 a.handle(FrameCmd::Mute(Svc::Spotify), false, t);
                 a.handle(FrameCmd::Volume { svc: Svc::Spotify, v: 1.0 }, false, t);
-                eval_into(a.view(Svc::Spotify), a, "vol", VOLUME_PROBE);
+                eval_into(view_of(a, Svc::Spotify), a, "vol", VOLUME_PROBE);
             },
             check: |a, c, ms| {
                 ok_if(!a.player.get(Svc::Spotify).user_muted && !muted(a, Svc::Spotify), || "still muted".into())?;
-                probe_until(a.view(Svc::Spotify), a, c, ms, "vol", VOLUME_PROBE, "[50,500,100]")
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "vol", VOLUME_PROBE, "[50,500,100]")
             },
+        },
+        Step {
+            name: "volume past 100%: Spotify at 150% keeps the site's level and goes through a 1.5x boost with a limiter",
+            timeout_ms: 4_000,
+            action: |a, t, c| {
+                c.scripts.remove("boost");
+                a.handle(FrameCmd::Volume { svc: Svc::Spotify, v: 1.5 }, false, t);
+            },
+            check: |a, c, ms| {
+                ok_if(a.settings.volume(Svc::Spotify) == 1.5, || format!("{}", a.settings.spotify_volume))?;
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "boost", BOOST_PROBE, r#"[500,150,"1.5",true,true,true]"#)
+            },
+        },
+        Step {
+            name: "back to 100%: the boost is 1 and the limiter is out, so the sound is untouched",
+            timeout_ms: 4_000,
+            action: |a, t, c| {
+                c.scripts.remove("boost");
+                a.handle(FrameCmd::Volume { svc: Svc::Spotify, v: 1.0 }, false, t);
+            },
+            check: |a, c, ms| probe_until(view_of(a, Svc::Spotify), a, c, ms, "boost", BOOST_PROBE, r#"[500,100,"1",false,true,true]"#),
+        },
+        Step {
+            name: "paused, the boost's audio context sleeps (a running one stalls a hidden page's timers)",
+            timeout_ms: 4_000,
+            action: |a, t, c| {
+                c.scripts.remove("bctx");
+                a.handle(FrameCmd::Pause(Some(Svc::Spotify)), false, t);
+            },
+            check: |a, c, ms| probe_until(view_of(a, Svc::Spotify), a, c, ms, "bctx", BOOST_CTX_PROBE, r#"["suspended",false]"#),
+        },
+        Step {
+            name: "playing again wakes it",
+            timeout_ms: 5_000,
+            action: |a, t, c| {
+                c.scripts.remove("bctx");
+                a.handle(FrameCmd::Play(Some(Svc::Spotify)), false, t);
+            },
+            check: |a, c, ms| probe_until(view_of(a, Svc::Spotify), a, c, ms, "bctx", BOOST_CTX_PROBE, r#"["running",true]"#),
         },
         Step {
             name: "with ad-mute off, a Spotify ad plays out loud",
@@ -567,7 +621,7 @@ fn steps() -> Vec<Step> {
             action: |a, _, c| {
                 c.scripts.remove("seekoff");
                 fixture_ad(a, Svc::Spotify, 5);
-                let _ = a.view(Svc::Spotify).evaluate_script("setTimeout(function(){window.__duetport.cmd('seek',{t:4.5})},700)");
+                let _ = view_of(a, Svc::Spotify).evaluate_script("setTimeout(function(){window.__duetport.cmd('seek',{t:4.5})},700)");
             },
             check: |a, c, ms| {
                 ok_if(ms >= 2_500, || "waiting".into())?;
@@ -625,7 +679,7 @@ fn steps() -> Vec<Step> {
             action: |a, _, c| {
                 c.scripts.remove("seekoff");
                 fixture_ad(a, Svc::Ytm, 5);
-                let _ = a.view(Svc::Ytm).evaluate_script("setTimeout(function(){window.__duetport.cmd('seek',{t:4.5})},700)");
+                let _ = view_of(a, Svc::Ytm).evaluate_script("setTimeout(function(){window.__duetport.cmd('seek',{t:4.5})},700)");
             },
             check: |a, c, ms| {
                 ok_if(ms >= 2_500, || "waiting".into())?;
@@ -677,7 +731,7 @@ fn steps() -> Vec<Step> {
             timeout_ms: 4_000,
             action: |a, t, _| a.handle(FrameCmd::SkipAd(None), false, t),
             check: |a, _, _| {
-                ok_if(a.player.in_ad(Svc::Ytm) && !a.search.open && visible(a) == [Some(true), Some(false)], || {
+                ok_if(a.player.in_ad(Svc::Ytm) && !a.search.open && visible(a) == only(Svc::Ytm), || {
                     format!("in_ad={} home={} {:?}", a.player.in_ad(Svc::Ytm), a.search.open, visible(a))
                 })
             },
@@ -803,7 +857,7 @@ fn steps() -> Vec<Step> {
             timeout_ms: 4_000,
             action: |a, t, _| {
                 a.handle(FrameCmd::Like { svc: Svc::Ytm, q: None }, false, t);
-                eval_into(a.view(Svc::Ytm), a, "ytmLikes", FIXTURE_LIKES_PROBE);
+                eval_into(view_of(a, Svc::Ytm), a, "ytmLikes", FIXTURE_LIKES_PROBE);
             },
             check: |a, c, ms| {
                 if ms < 1_500 {
@@ -811,27 +865,31 @@ fn steps() -> Vec<Step> {
                 }
                 let want = title(a, Svc::Ytm);
                 if ms % 1000 < 200 {
-                    eval_into(a.view(Svc::Ytm), a, "ytmLikes", FIXTURE_LIKES_PROBE);
+                    eval_into(view_of(a, Svc::Ytm), a, "ytmLikes", FIXTURE_LIKES_PROBE);
                 }
                 let liked = a.player.now_playing(0).and_then(|n| n.liked);
                 ok_if(liked == Some(true) && fixture_liked(c, "ytmLikes", &want), || format!("liked {liked:?}, page {:?}", c.scripts.get("ytmLikes")))
             },
         },
         Step {
-            name: "the Spotify heart lists Spotify's top song matches; the service page steps aside",
+            name: "the Spotify heart lists Spotify's top song matches; the service page steps aside, drawn outside the window",
             timeout_ms: 8_000,
             action: |a, t, c| {
                 c.stash.insert("visibleBefore", format!("{:?}", visible(a)));
-                eval_into(a.view(Svc::Spotify), a, "spHrefBefore", "location.href");
+                eval_into(view_of(a, Svc::Spotify), a, "spHrefBefore", "location.href");
                 a.handle(FrameCmd::Like { svc: Svc::Spotify, q: None }, false, t);
                 eval_into(&a.frame, a, "likeList", LIKE_LIST_PROBE);
             },
             check: |a, c, ms| {
                 let f = a.likes.finder.as_ref().ok_or("no list")?;
-                let want_q = likes::like_query(&title(a, Svc::Ytm), &a.player.get(Svc::Ytm).meta.as_ref().map(|t| t.artist.clone()).unwrap_or_default());
+                let want_q = likes::like_query(Svc::Ytm, &title(a, Svc::Ytm), &a.player.get(Svc::Ytm).meta.as_ref().map(|t| t.artist.clone()).unwrap_or_default());
                 ok_if(Some(&f.query) == want_q.as_ref(), || format!("query {:?} want {want_q:?}", f.query))?;
                 ok_if(f.status == LikeStatus::Ready && f.matches.len() == 3 && f.matches.iter().filter(|m| m.liked).count() == 1, || format!("{:?} {} matches", f.status, f.matches.len()))?;
-                ok_if(visible(a) == [Some(false), Some(false)], || format!("views {:?}", visible(a)))?;
+                // A hidden page draws nothing, and Spotify then draws no like buttons (2026-12-20):
+                // the page searching stays shown, but past the window's right edge.
+                let width = a.window.inner_size().width as i32;
+                let x = view_of(a, Svc::Spotify).bounds().ok().map(|b| b.position.to_physical::<i32>(1.0).x);
+                ok_if(visible(a) == only(Svc::Spotify) && x.is_some_and(|x| x >= width), || format!("views {:?} spotify at x={x:?} of {width}", visible(a)))?;
                 probe_until(&a.frame, a, c, ms, "likeList", LIKE_LIST_PROBE, "[true,3,true]")
             },
         },
@@ -846,12 +904,12 @@ fn steps() -> Vec<Step> {
                     a.handle(FrameCmd::LikePick { id: f.id, idx: m.idx }, false, t);
                 }
                 c.scripts.remove("hearts");
-                eval_into(a.view(Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
+                eval_into(view_of(a, Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
             },
             check: |a, c, ms| {
                 let want = c.stash.get("want").cloned().unwrap_or_default();
                 if ms % 1000 < 200 {
-                    eval_into(a.view(Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
+                    eval_into(view_of(a, Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
                 }
                 ok_if(like_saved(a), || format!("{:?}", like_status(a)))?;
                 ok_if(fixture_liked(c, "spLikes", &want), || format!("page {:?} want {want:?}", c.scripts.get("spLikes")))?;
@@ -868,7 +926,7 @@ fn steps() -> Vec<Step> {
                 ok_if(a.likes.finder.is_none() && format!("{:?}", visible(a)) == before, || format!("list open {}, views {:?} want {before}", a.likes.finder.is_some(), visible(a)))?;
                 let href = c.scripts.get("spHrefBefore").cloned().unwrap_or_default();
                 ok_if(href.len() > 2, || "no address read before".into())?;
-                probe_until(a.view(Svc::Spotify), a, c, ms, "spHref", "location.href", &href)
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "spHref", "location.href", &href)
             },
         },
         Step {
@@ -890,12 +948,12 @@ fn steps() -> Vec<Step> {
                     c.stash.insert("want", m.title.clone());
                     a.handle(FrameCmd::LikePick { id: f.id, idx: m.idx }, false, t);
                 }
-                eval_into(a.view(Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
+                eval_into(view_of(a, Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
             },
             check: |a, c, ms| {
                 let want = c.stash.get("want").cloned().unwrap_or_default();
                 if ms % 1000 < 200 {
-                    eval_into(a.view(Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
+                    eval_into(view_of(a, Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
                 }
                 ok_if(like_saved(a) && fixture_liked(c, "spLikes", &want), || format!("{:?} page {:?}", like_status(a), c.scripts.get("spLikes")))
             },
@@ -907,6 +965,18 @@ fn steps() -> Vec<Step> {
             check: |a, _, _| {
                 let f = a.likes.finder.as_ref().ok_or("no list")?;
                 ok_if(f.query == "my own words" && f.status == LikeStatus::Ready && f.matches.len() == 3, || format!("{:?} {:?}", f.query, f.status))
+            },
+        },
+        Step {
+            name: "a heart pressed again just as its list closes still finds songs",
+            timeout_ms: 8_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::LikeClose, false, t);
+                a.handle(FrameCmd::Like { svc: Svc::Spotify, q: Some("again".into()) }, false, t);
+            },
+            check: |a, _, _| {
+                let f = a.likes.finder.as_ref().ok_or("no list")?;
+                ok_if(f.query == "again" && f.status == LikeStatus::Ready && f.matches.len() == 3, || format!("{:?} {:?}", f.query, f.status))
             },
         },
         Step {
@@ -975,7 +1045,7 @@ fn steps() -> Vec<Step> {
             name: "search panel hides the service views",
             timeout_ms: 3_000,
             action: |a, t, _| a.handle(FrameCmd::HomePanel(true), false, t),
-            check: |a, _, _| ok_if(a.search.open && visible(a) == [Some(false), Some(false)], || format!("open={} {:?}", a.search.open, visible(a))),
+            check: |a, _, _| ok_if(a.search.open && visible(a) == HIDDEN, || format!("open={} {:?}", a.search.open, visible(a))),
         },
         Step {
             name: "search both: each service lists its own results, in its own order",
@@ -1021,7 +1091,7 @@ fn steps() -> Vec<Step> {
             action: |a, _, _| type_query(a, "nothing"),
             check: |a, _, _| {
                 let empty = Svc::ALL.map(|s| settled_empty(a, s));
-                ok_if(a.search.query() == "nothing" && empty == [true, true], || format!("query={:?} {}", a.search.query(), sides(a)))
+                ok_if(a.search.query() == "nothing" && empty == [true; Svc::COUNT], || format!("query={:?} {}", a.search.query(), sides(a)))
             },
         },
         Step {
@@ -1058,7 +1128,7 @@ fn steps() -> Vec<Step> {
                 let want = c.stash.get("want").cloned().unwrap_or_default();
                 let sp = a.player.get(Svc::Spotify);
                 ok_if(
-                    !want.is_empty() && sp.playing && title(a, Svc::Spotify) == want && !a.player.get(Svc::Ytm).playing && !a.search.open && visible(a) == [Some(false), Some(true)],
+                    !want.is_empty() && sp.playing && title(a, Svc::Spotify) == want && !a.player.get(Svc::Ytm).playing && !a.search.open && visible(a) == only(Svc::Spotify),
                     || format!("want={want:?} title={:?} playing={} ytm_playing={} open={} {:?}", title(a, Svc::Spotify), sp.playing, a.player.get(Svc::Ytm).playing, a.search.open, visible(a)),
                 )
             },
@@ -1069,34 +1139,34 @@ fn steps() -> Vec<Step> {
             action: |a, t, c| {
                 a.handle(FrameCmd::HomePanel(true), false, t);
                 pick_first(a, t, c, Svc::Ytm, Kind::Album, 0);
-                eval_into(a.view(Svc::Ytm), a, "ytmPage", YTM_PAGE_PROBE);
+                eval_into(view_of(a, Svc::Ytm), a, "ytmPage", YTM_PAGE_PROBE);
             },
             check: |a, c, ms| {
-                probe_until(a.view(Svc::Ytm), a, c, ms, "ytmPage", YTM_PAGE_PROBE, r#"["album",5]"#)?;
-                ok_if(!a.search.open && visible(a) == [Some(true), Some(false)], || format!("open={} {:?}", a.search.open, visible(a)))
+                probe_until(view_of(a, Svc::Ytm), a, c, ms, "ytmPage", YTM_PAGE_PROBE, r#"["album",5]"#)?;
+                ok_if(!a.search.open && visible(a) == only(Svc::Ytm), || format!("open={} {:?}", a.search.open, visible(a)))
             },
         },
         Step {
             name: "Ctrl+K inside a service page opens search",
             timeout_ms: 3_000,
             action: |a, _, _| {
-                let _ = a.view(Svc::Ytm).evaluate_script("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))");
+                let _ = view_of(a, Svc::Ytm).evaluate_script("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))");
             },
-            check: |a, _, _| ok_if(a.search.open && visible(a) == [Some(false), Some(false)], || format!("open={} {:?}", a.search.open, visible(a))),
+            check: |a, _, _| ok_if(a.search.open && visible(a) == HIDDEN, || format!("open={} {:?}", a.search.open, visible(a))),
         },
         Step {
             name: "closing search shows the service again",
             timeout_ms: 3_000,
             action: |a, t, _| a.handle(FrameCmd::HomePanel(false), false, t),
-            check: |a, _, _| ok_if(!a.search.open && visible(a) == [Some(true), Some(false)], || format!("open={} {:?}", a.search.open, visible(a))),
+            check: |a, _, _| ok_if(!a.search.open && visible(a) == only(Svc::Ytm), || format!("open={} {:?}", a.search.open, visible(a))),
         },
         Step {
             name: "settings panel hides the service views",
             timeout_ms: 3_000,
             action: |a, t, _| a.handle(FrameCmd::SettingsPanel(true), false, t),
             check: |a, _, _| {
-                let v = Svc::ALL.map(|s| views::is_visible(a.view(s)));
-                ok_if(v == [Some(false), Some(false)], || format!("{v:?}"))
+                let v = Svc::ALL.map(|s| views::is_visible(view_of(a, s)));
+                ok_if(v == HIDDEN, || format!("{v:?}"))
             },
         },
         Step {
@@ -1107,8 +1177,8 @@ fn steps() -> Vec<Step> {
                 a.handle(FrameCmd::Show(Svc::Spotify), false, t);
             },
             check: |a, _, _| {
-                let v = Svc::ALL.map(|s| views::is_visible(a.view(s)));
-                ok_if(v == [Some(false), Some(true)], || format!("{v:?}"))
+                let v = Svc::ALL.map(|s| views::is_visible(view_of(a, s)));
+                ok_if(v == only(Svc::Spotify), || format!("{v:?}"))
             },
         },
         Step {
@@ -1270,8 +1340,8 @@ fn steps() -> Vec<Step> {
                 let size = a.window.inner_size();
                 let scale = a.window.scale_factor();
                 let want = views::rect(with_queue(main_layout(size.width, size.height, scale), scale).content);
-                let got = a.view(Svc::Spotify).bounds().ok();
-                ok_if(a.queue.open && a.queue_beside() && visible(a) == [Some(false), Some(true)], || format!("open={} beside={} {:?}", a.queue.open, a.queue_beside(), visible(a)))?;
+                let got = view_of(a, Svc::Spotify).bounds().ok();
+                ok_if(a.queue.open && a.queue_beside() && visible(a) == only(Svc::Spotify), || format!("open={} beside={} {:?}", a.queue.open, a.queue_beside(), visible(a)))?;
                 ok_if(got.as_ref().is_some_and(|g| g.position == want.position && g.size == want.size), || format!("{got:?} want {want:?}"))?;
                 probe_until(&a.frame, a, c, ms, "qpanel", QPANEL_PROBE, "[true,true,3]")
             },
@@ -1284,7 +1354,7 @@ fn steps() -> Vec<Step> {
                 eval_into(&a.frame, a, "qpanel", QPANEL_PROBE);
             },
             check: |a, c, ms| {
-                ok_if(!a.queue_beside() && visible(a) == [Some(false), Some(false)], || format!("beside={} {:?}", a.queue_beside(), visible(a)))?;
+                ok_if(!a.queue_beside() && visible(a) == HIDDEN, || format!("beside={} {:?}", a.queue_beside(), visible(a)))?;
                 probe_until(&a.frame, a, c, ms, "qpanel", QPANEL_PROBE, "[true,false,3]")
             },
         },
@@ -1351,7 +1421,7 @@ fn steps() -> Vec<Step> {
             action: |_, _, c| {
                 c.scripts.remove("where");
             },
-            check: |a, c, ms| probe_until(a.view(Svc::Spotify), a, c, ms, "where", "location.pathname.indexOf('/track/') < 0 && location.search.indexOf('autoplay_ok') < 0", "true"),
+            check: |a, c, ms| probe_until(view_of(a, Svc::Spotify), a, c, ms, "where", "location.pathname.indexOf('/track/') < 0 && location.search.indexOf('autoplay_ok') < 0", "true"),
         },
         Step {
             name: "the position bar moved close to that song's end: the queue goes on after it",
@@ -1418,8 +1488,8 @@ fn steps() -> Vec<Step> {
             timeout_ms: 4_000,
             action: |a, _, c| {
                 c.stash.insert("n", a.queue.items().len().to_string());
-                eval_into(a.view(Svc::Ytm), a, "inYtm", INPAGE_PROBE);
-                eval_into(a.view(Svc::Spotify), a, "inSpo", INPAGE_PROBE);
+                eval_into(view_of(a, Svc::Ytm), a, "inYtm", INPAGE_PROBE);
+                eval_into(view_of(a, Svc::Spotify), a, "inSpo", INPAGE_PROBE);
             },
             check: |a, c, _| {
                 let (y, s) = (c.scripts.get("inYtm").cloned().unwrap_or_default(), c.scripts.get("inSpo").cloned().unwrap_or_default());
@@ -1449,7 +1519,7 @@ fn steps() -> Vec<Step> {
             name: "a Spotify song the site does not start by itself gets its Play button pressed, once",
             timeout_ms: 9_000,
             action: |a, t, c| {
-                eval_into(a.view(Svc::Spotify), a, "presses0", PRESSES_PROBE);
+                eval_into(view_of(a, Svc::Spotify), a, "presses0", PRESSES_PROBE);
                 queue_hit(a, t, Svc::Spotify, 1);
                 if let Some(id) = a.queue.items().first().map(|i| i.id) {
                     a.handle(FrameCmd::QueuePlay(id), false, t);
@@ -1459,7 +1529,7 @@ fn steps() -> Vec<Step> {
             check: |a, c, ms| {
                 ok_if(playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "quiet song one", || both(a))?;
                 let want = c.scripts.get("presses0").and_then(|s| s.parse::<u32>().ok()).map_or(String::new(), |n| (n + 1).to_string());
-                probe_until(a.view(Svc::Spotify), a, c, ms, "presses", PRESSES_PROBE, &want)
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "presses", PRESSES_PROBE, &want)
             },
         },
         Step {
@@ -1527,8 +1597,8 @@ fn steps() -> Vec<Step> {
             },
             check: |a, c, ms| {
                 ok_if(playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "Fixture One", || both(a))?;
-                probe_until(a.view(Svc::Spotify), a, c, ms, "lySite", LY_SITE_PROBE, "[false,0]")?;
-                probe_until(a.view(Svc::Ytm), a, c, ms, "lySiteY", LY_SITE_PROBE, "[false,0]")
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "lySite", LY_SITE_PROBE, "[false,0]")?;
+                probe_until(view_of(a, Svc::Ytm), a, c, ms, "lySiteY", LY_SITE_PROBE, "[false,0]")
             },
         },
         Step {
@@ -1542,7 +1612,7 @@ fn steps() -> Vec<Step> {
                 let size = a.window.inner_size();
                 let scale = a.window.scale_factor();
                 let want = views::rect(with_queue(main_layout(size.width, size.height, scale), scale).content);
-                let got = a.view(Svc::Spotify).bounds().map(|b| format!("{b:?}")).unwrap_or_default();
+                let got = view_of(a, Svc::Spotify).bounds().map(|b| format!("{b:?}")).unwrap_or_default();
                 ok_if(a.lyrics.open && !a.queue.open && got == format!("{want:?}"), || format!("lyrics={} queue={} {got}", a.lyrics.open, a.queue.open))?;
                 ok_if(a.lyrics.status() == LyStatus::Ready && a.lyrics.counts() == (12, true), || format!("{:?} {:?}", a.lyrics.status(), a.lyrics.counts()))?;
                 // Shown: 11 lines and a gap, lines are buttons (they jump), credit under them.
@@ -1601,7 +1671,7 @@ fn steps() -> Vec<Step> {
             name: "a line clicked with the page's own lyrics closed moves there too",
             timeout_ms: 6_000,
             action: |a, _, _| {
-                let _ = a.view(Svc::Spotify).evaluate_script("if(window.__fixture.lyrics().open)document.querySelector('[data-testid=lyrics-button]').click()");
+                let _ = view_of(a, Svc::Spotify).evaluate_script("if(window.__fixture.lyrics().open)document.querySelector('[data-testid=lyrics-button]').click()");
                 let _ = a.frame.evaluate_script("document.querySelectorAll('#ly-lines button')[7].click()");
             },
             check: |a, _, ms| {
@@ -1627,7 +1697,7 @@ fn steps() -> Vec<Step> {
             timeout_ms: 5_000,
             action: |a, _, c| {
                 c.scripts.remove("lyMsg");
-                let _ = a.view(Svc::Spotify).evaluate_script("window.__fixture.signOut(true)");
+                let _ = view_of(a, Svc::Spotify).evaluate_script("window.__fixture.signOut(true)");
                 a.page_cmd(Svc::Spotify, "next", None);
             },
             check: |a, c, ms| {
@@ -1639,7 +1709,7 @@ fn steps() -> Vec<Step> {
             name: "hand-off: YouTube Music's plain lyrics show, with no made-up timing, and Spotify's close",
             timeout_ms: 9_000,
             action: |a, t, c| {
-                let _ = a.view(Svc::Spotify).evaluate_script("window.__fixture.signOut(false)");
+                let _ = view_of(a, Svc::Spotify).evaluate_script("window.__fixture.signOut(false)");
                 c.scripts.remove("ly");
                 c.scripts.remove("lySite");
                 a.handle(FrameCmd::Replay { svc: Svc::Ytm, link: "watch?v=fixture01".into() }, false, t);
@@ -1647,7 +1717,7 @@ fn steps() -> Vec<Step> {
             check: |a, c, ms| {
                 ok_if(title(a, Svc::Ytm) == "Fixture One" && a.lyrics.status() == LyStatus::Ready && a.lyrics.counts() == (11, false), || format!("{} {:?} {:?}", both(a), a.lyrics.status(), a.lyrics.counts()))?;
                 probe_until(&a.frame, a, c, ms, "ly", LY_PROBE, "[true,false,\"Fixture One\",11,0,false,\"Stand-in lyrics, written for Duetport\"]")?;
-                probe_until(a.view(Svc::Spotify), a, c, ms, "lySite", "window.__fixture.lyrics().open", "false")
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "lySite", "window.__fixture.lyrics().open", "false")
             },
         },
         Step {
@@ -1675,12 +1745,12 @@ fn steps() -> Vec<Step> {
             check: |a, c, ms| {
                 ok_if(ms > 1_500 && playing(a, Svc::Spotify) && a.lyrics.status() == LyStatus::Ready, || both(a))?;
                 // Pressing the site's Lyrics button at the wrong moment starts its song over.
-                probe_until(a.view(Svc::Spotify), a, c, ms, "lyAgain", "window.__fixture.lyrics().restarts", "0")?;
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "lyAgain", "window.__fixture.lyrics().restarts", "0")?;
                 // Left open in the page by hand, some time after Duetport closed them there. The
                 // song there has no lyrics, so the words are an older song's.
                 ok_if(ms > 7_500, || "waiting".into())?;
                 const OPEN: &str = "(function(){if(!window.__fixture.lyrics().open){window.__fixture.leftOpen('An older song')}return document.querySelector('ytmusic-description-shelf-renderer .description').textContent.indexOf('This was An older song')>=0})()";
-                probe_until(a.view(Svc::Ytm), a, c, ms, "lyWords", OPEN, "true")
+                probe_until(view_of(a, Svc::Ytm), a, c, ms, "lyWords", OPEN, "true")
             },
         },
         Step {
@@ -1689,12 +1759,12 @@ fn steps() -> Vec<Step> {
             action: |a, _, c| {
                 c.scripts.remove("lyAgain");
                 c.scripts.remove("lySite");
-                let _ = a.view(Svc::Spotify).evaluate_script("history.pushState({},'','/track/fixture02');dispatchEvent(new PopStateEvent('popstate',{state:{}}))");
+                let _ = view_of(a, Svc::Spotify).evaluate_script("history.pushState({},'','/track/fixture02');dispatchEvent(new PopStateEvent('popstate',{state:{}}))");
             },
             check: |a, c, ms| {
                 ok_if(title(a, Svc::Spotify) == "Fixture Two" && a.lyrics.status() == LyStatus::Ready && ms > 3_500, || format!("{} {:?}", both(a), a.lyrics.status()))?;
-                probe_until(a.view(Svc::Spotify), a, c, ms, "lySite", "[window.__fixture.lyrics().open, location.pathname]", "[true,\"/track/fixture02\"]")?;
-                probe_until(a.view(Svc::Spotify), a, c, ms, "lyAgain", "window.__fixture.lyrics().restarts", "0")
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "lySite", "[window.__fixture.lyrics().open, location.pathname]", "[true,\"/track/fixture02\"]")?;
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "lyAgain", "window.__fixture.lyrics().restarts", "0")
             },
         },
         Step {
@@ -1716,7 +1786,7 @@ fn steps() -> Vec<Step> {
             timeout_ms: 6_000,
             action: |a, t, c| {
                 // Lyrics opened in the page by hand are not Duetport's to close: closed by hand here.
-                let _ = a.view(Svc::Ytm).evaluate_script("document.querySelector('tp-yt-paper-tab').click()");
+                let _ = view_of(a, Svc::Ytm).evaluate_script("document.querySelector('tp-yt-paper-tab').click()");
                 c.scripts.remove("lyLast");
                 c.scripts.remove("lyStale");
                 a.handle(FrameCmd::Replay { svc: Svc::Ytm, link: "watch?v=fixture02".into() }, false, t);
@@ -1748,7 +1818,7 @@ fn steps() -> Vec<Step> {
             name: "in a narrow window the lyrics cover the page",
             timeout_ms: 4_000,
             action: |a, _, _| a.window.set_inner_size(tao::dpi::LogicalSize::new(800.0, 640.0)),
-            check: |a, _, _| ok_if(!a.queue_beside() && visible(a) == [Some(false), Some(false)], || format!("beside={} {:?}", a.queue_beside(), visible(a))),
+            check: |a, _, _| ok_if(!a.queue_beside() && visible(a) == HIDDEN, || format!("beside={} {:?}", a.queue_beside(), visible(a))),
         },
         Step {
             name: "opening the queue closes the lyrics, the words are forgotten, and the page's own lyrics close again",
@@ -1761,7 +1831,7 @@ fn steps() -> Vec<Step> {
             },
             check: |a, c, ms| {
                 ok_if(a.queue.open && !a.lyrics.open && a.lyrics.counts().0 == 0, || format!("queue={} lyrics={} {:?}", a.queue.open, a.lyrics.open, a.lyrics.counts()))?;
-                probe_until(a.view(Svc::Ytm), a, c, ms, "lySiteY", "window.__fixture.lyrics().open", "false")?;
+                probe_until(view_of(a, Svc::Ytm), a, c, ms, "lySiteY", "window.__fixture.lyrics().open", "false")?;
                 probe_until(&a.frame, a, c, ms, "ly", "[document.getElementById('lyrics').hidden, document.getElementById('queue').hidden]", "[true,false]")
             },
         },
@@ -1784,7 +1854,7 @@ fn steps() -> Vec<Step> {
                 c.scripts.remove("lySiteY");
                 a.handle(FrameCmd::LyricsPanel(false), false, t);
             },
-            check: |a, c, ms| probe_until(a.view(Svc::Ytm), a, c, ms, "lySiteY", "window.__fixture.lyrics().open", "false"),
+            check: |a, c, ms| probe_until(view_of(a, Svc::Ytm), a, c, ms, "lySiteY", "window.__fixture.lyrics().open", "false"),
         },
         // ---- song pop-ups -----------------------------------------------------------------------
         Step {
@@ -1831,11 +1901,11 @@ fn steps() -> Vec<Step> {
             action: |a, _, _| {
                 a.show(Svc::Ytm);
                 // Nothing listens on port 9 here: the connection is refused at once.
-                let _ = a.view(Svc::Ytm).evaluate_script("location.href = 'http://127.0.0.1:9/'");
+                let _ = view_of(a, Svc::Ytm).evaluate_script("location.href = 'http://127.0.0.1:9/'");
             },
             check: |a, c, ms| {
                 let s = a.player.get(Svc::Ytm);
-                ok_if(s.load_failed && !s.loaded && views::is_visible(a.view(Svc::Ytm)) == Some(false), || format!("failed={} loaded={}", s.load_failed, s.loaded))?;
+                ok_if(s.load_failed && !s.loaded && views::is_visible(view_of(a, Svc::Ytm)) == Some(false), || format!("failed={} loaded={}", s.load_failed, s.loaded))?;
                 probe_until(&a.frame, a, c, ms, "failed", FAILED_PROBE, r#"["Couldn't load YouTube Music. Check your connection.",false]"#)
             },
         },
@@ -1845,10 +1915,686 @@ fn steps() -> Vec<Step> {
             action: |a, t, _| a.handle(FrameCmd::Home(Svc::Ytm), false, t),
             check: |a, _, _| {
                 let s = a.player.get(Svc::Ytm);
-                ok_if(s.loaded && !s.load_failed && views::is_visible(a.view(Svc::Ytm)) == Some(true), || {
-                    format!("failed={} loaded={} visible={:?} shown={:?} search={} settings={}", s.load_failed, s.loaded, views::is_visible(a.view(Svc::Ytm)), a.player.shown, a.search.open, a.settings_open)
+                ok_if(s.loaded && !s.load_failed && views::is_visible(view_of(a, Svc::Ytm)) == Some(true), || {
+                    format!("failed={} loaded={} visible={:?} shown={:?} search={} settings={}", s.load_failed, s.loaded, views::is_visible(view_of(a, Svc::Ytm)), a.player.shown, a.search.open, a.settings_open)
                 })
             },
+        },
+    ]
+}
+
+/// SoundCloud's heart out of the three: [hearts showing, the main heart's service, the others in
+/// order, how far they are open (opacity in percent), they can be clicked, main heart's tooltip].
+const HEART_PROBE: &str = "(function(){var h=document.getElementById('hearts'),m=h.querySelector('.more'),s=getComputedStyle(m),o=h.firstElementChild;\
+return [!h.hidden,o.dataset.svc,Array.prototype.filter.call(m.children,function(b){return !b.hidden}).map(function(b){return b.dataset.svc}).join(),Math.round(s.opacity*100),s.pointerEvents!=='none',o.title]})()";
+/// The middle of the main heart, in the view's own pixels.
+const HEART_AT: &str = "(function(){var r=document.getElementById('hearts').firstElementChild.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()";
+/// Pieces on show per service, in the rail, on Home, in the dock and in Settings, and the box's hint.
+const PIECES_PROBE: &str = "(function(){var n=function(q){return Array.prototype.filter.call(document.querySelectorAll(q),function(e){return !e.hidden}).length};\
+return [n('.svc'),n('.deck'),n('.vol'),n('.col'),n('[data-home]'),document.getElementById('q').placeholder]})()";
+/// The open hearts sit left of the main one, clear of the player's controls: [left of it, clear].
+const HEART_SIDE_PROBE: &str = "(function(){var h=document.getElementById('hearts'),m=h.querySelector('.more').getBoundingClientRect(),o=h.firstElementChild.getBoundingClientRect(),t=document.querySelector('.transport').getBoundingClientRect();\
+return [m.width>0&&m.right<=o.left+1,m.right<=t.left]})()";
+/// The dock's sound: [one speaker shown, the center closed, its rows, the center inside the dock, aria-expanded].
+const VOL_CENTER_PROBE: &str = "(function(){var b=document.getElementById('vol-btn'),c=document.getElementById('vol-center'),d=document.getElementById('dock').getBoundingClientRect(),r=c.getBoundingClientRect();\
+var rows=Array.prototype.filter.call(c.querySelectorAll('.vol'),function(e){return !e.hidden}).map(function(e){return e.dataset.svc}).join();\
+return [b.getBoundingClientRect().width>0,c.hidden,rows,c.hidden||(r.width>0&&r.top>=d.top&&r.bottom<=d.bottom&&r.left>=d.left&&r.right<=d.right),b.getAttribute('aria-expanded')]})()";
+/// The sleep timer's choices: open or not, how many, inside the dock (where no page covers them),
+/// none cut off, and the button's aria-expanded.
+const SLEEP_MENU_PROBE: &str = "(function(){var m=document.getElementById('sleep-menu'),d=document.getElementById('dock').getBoundingClientRect(),r=m.getBoundingClientRect();\
+var bs=m.querySelectorAll('button'),fit=Array.prototype.every.call(bs,function(b){return b.scrollWidth<=b.clientWidth});\
+return [m.hidden,bs.length,m.hidden||(r.top>=d.top&&r.bottom<=d.bottom&&r.left>=d.left&&r.right<=d.right),fit,document.getElementById('sleep-btn').getAttribute('aria-expanded')]})()";
+/// Each service's name in the rail fits its button: neither cut nor spilling over.
+const RAIL_PROBE: &str = "(function(){return Array.prototype.filter.call(document.querySelectorAll('#side .svc'),function(b){return !b.hidden}).map(function(b){var n=b.querySelector('.name'),r=b.getBoundingClientRect(),q=n.getBoundingClientRect();\
+return q.width>0&&n.scrollWidth<=n.clientWidth&&q.left>=r.left&&q.right<=r.right}).join()})()";
+/// Home's stats from made-up plays: an artist, an album by an artist, a song by an artist.
+const STATS_DATA: &str = "{history:true,plays:3,recent:[],picks:{},stats:{week:S,all:S}}";
+const STATS_LOAD: &str = "(function(){var S={secs:200,plays:3,ytm:200,spotify:0,soundcloud:0,artists:[{name:'Chris_Brown',secs:120}],albums:[{title:'Indigo',artist:'Chris Brown',secs:90,art:null}],songs:[{svc:'ytm',title:'Song A',artist:'Band',plays:2,link:'watch?v=abcdefghijk'}]};window.dp.home(DATA);return 1})()";
+/// [buttons per list (artists, albums, songs), the song's tooltip].
+const STATS_PROBE: &str = "(function(){var n=function(id){return document.querySelectorAll('#'+id+' button').length};return [n('st-artists'),n('st-albums'),n('st-songs'),document.querySelector('#st-songs button').title]})()";
+/// [the search box, the kind of result shown].
+const LOOKUP_PROBE: &str = "(function(){return [document.getElementById('q').value,document.querySelector('.chips [aria-checked=true]').dataset.filter]})()";
+/// Where the result columns start: how many different left edges.
+const COLS_PROBE: &str = "(function(){var s={};document.querySelectorAll('.col:not([hidden])').forEach(function(c){s[Math.round(c.getBoundingClientRect().left)]=1});return Object.keys(s).length})()";
+const CLOUD_PROBE: &str = "(function(){var s=window.__fixture.state();return [s.now,s.page,s.plays]})()";
+const CLOUD_LIKES_PROBE: &str = "(function(){var s=window.__fixture.state();return [s.liked.indexOf(s.now)>=0,s.unlikes]})()";
+
+/// Moves a pointer inside one of our own views, through the browser's test interface: real
+/// hovering for the page, while the user's mouse stays where it is.
+fn point_at(view: &wry::WebView, x: f64, y: f64) {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler as Done;
+    use wry::WebViewExtWindows;
+    let params = windows::core::HSTRING::from(json!({ "type": "mouseMoved", "x": x, "y": y }).to_string());
+    if let Ok(core) = unsafe { view.controller().CoreWebView2() } {
+        let _ = unsafe { core.CallDevToolsProtocolMethod(windows::core::w!("Input.dispatchMouseEvent"), &params, &Done::create(Box::new(|_, _| Ok(())))) };
+    }
+}
+
+fn point_at_heart(view: &wry::WebView, c: &Ctx) {
+    if let Some(p) = c.scripts.get("heartAt").and_then(|v| serde_json::from_str::<Vec<f64>>(v).ok()).filter(|p| p.len() == 2) {
+        point_at(view, p[0], p[1]);
+    }
+}
+
+fn plays_only(a: &App, s: Svc, want: &str) -> Result<(), String> {
+    ok_if(playing(a, s) && title(a, s) == want && s.others().all(|o| !playing(a, o)), || format!("{} / soundcloud {} {:?}", both(a), playing(a, Svc::SoundCloud), title(a, Svc::SoundCloud)))
+}
+
+/// SoundCloud, the third service: everything the other two are checked for above, and what is
+/// new with three (one heart, switching a service off).
+fn soundcloud_steps() -> Vec<Step> {
+    const SC: Svc = Svc::SoundCloud;
+    vec![
+        Step {
+            name: "SoundCloud: page loaded, restyled, signed in, its own home picks read",
+            timeout_ms: 12_000,
+            action: |a, t, _| a.handle(FrameCmd::HomePanel(true), false, t),
+            check: |a, _, _| {
+                let s = a.player.get(SC);
+                let picks = pick_titles(a, SC);
+                ok_if(s.loaded && s.theme_applied && s.signed_in == Some(true) && picks == ["Cloud mix", "Home set", "Cloud Two", "Test tones"], || {
+                    format!("loaded={} theme={} signed_in={:?} picks={picks:?}", s.loaded, s.theme_applied, s.signed_in)
+                })
+            },
+        },
+        Step {
+            name: "three services in the rail, on Home, in the dock and in Settings",
+            timeout_ms: 4_000,
+            action: |a, _, _| eval_into(&a.frame, a, "pieces", PIECES_PROBE),
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "pieces", PIECES_PROBE, "[3,3,3,3,3,\"Search YouTube Music, Spotify and SoundCloud\"]"),
+        },
+        Step {
+            name: "Spotify plays, before SoundCloud does",
+            timeout_ms: 8_000,
+            action: |a, _, _| a.page_cmd(Svc::Spotify, "play", None),
+            check: |a, _, _| ok_if(playing(a, Svc::Spotify), || both(a)),
+        },
+        Step {
+            name: "starting SoundCloud pauses the others; it owns the bar and the media controls",
+            timeout_ms: 8_000,
+            action: |a, _, _| a.page_cmd(SC, "play", None),
+            check: |a, _, _| {
+                plays_only(a, SC, "Cloud One")?;
+                let snap = a.smtc.as_ref().map(|s| s.snapshot());
+                ok_if(a.player.now_playing(a.now_ms()).is_some_and(|n| n.can_seek), || "no jumping yet".into())?;
+                ok_if(a.player.owner() == Some(SC) && snap == Some(("playing".into(), "Cloud One".into())), || format!("{:?} {snap:?}", a.player.owner()))
+            },
+        },
+        Step {
+            name: "the position bar moves SoundCloud's song to 0:17, though its page takes no seek commands",
+            timeout_ms: 5_000,
+            action: |a, t, c| {
+                c.scripts.remove("seek");
+                a.handle(FrameCmd::Seek(17.0), false, t);
+            },
+            check: |a, c, ms| {
+                ok_if(a.player.now_playing(a.now_ms()).is_some_and(|n| n.can_seek), || "not offered".into())?;
+                if ms % 400 < 200 {
+                    eval_into(view_of(a, SC), a, "seek", SEEK_PROBE);
+                }
+                let got = c.scripts.get("seek").and_then(|v| v.parse::<f64>().ok());
+                ok_if(got.is_some_and(|t| (17.0..21.0).contains(&t)) && playing(a, SC), || format!("page at {got:?} s"))
+            },
+        },
+        Step {
+            name: "one heart in the dock, SoundCloud's; the others are tucked away",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("heart");
+                eval_into(&a.frame, a, "heartAt", HEART_AT);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "heart", HEART_PROBE, "[true,\"soundcloud\",\"ytm,spotify\",0,false,\"Like on SoundCloud\"]"),
+        },
+        Step {
+            name: "pointing at the heart slides the other services' hearts out beside it",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                point_at_heart(&a.frame, c);
+                c.scripts.remove("heart");
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "heart", HEART_PROBE, "[true,\"soundcloud\",\"ytm,spotify\",100,true,\"Like on SoundCloud\"]"),
+        },
+        Step {
+            name: "they slide back when the pointer leaves",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                point_at(&a.frame, 400.0, 20.0);
+                c.scripts.remove("heart");
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "heart", HEART_PROBE, "[true,\"soundcloud\",\"ytm,spotify\",0,false,\"Like on SoundCloud\"]"),
+        },
+        Step {
+            name: "reaching the heart with the keyboard slides them out too",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("heart");
+                let _ = a.frame.evaluate_script("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab'}));document.getElementById('hearts').firstElementChild.focus({focusVisible:true})");
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "heart", HEART_PROBE, "[true,\"soundcloud\",\"ytm,spotify\",100,true,\"Like on SoundCloud\"]"),
+        },
+        Step {
+            name: "the other hearts open to the left, over the title, never over the player's controls",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                c.scripts.remove("heartSide");
+                eval_into(&a.frame, a, "heartSide", HEART_SIDE_PROBE);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "heartSide", HEART_SIDE_PROBE, "[true,true]"),
+        },
+        Step {
+            name: "one speaker in the dock; the volume center is closed",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                let _ = a.frame.evaluate_script("document.activeElement.blur()");
+                c.scripts.remove("volc");
+                eval_into(&a.frame, a, "volc", VOL_CENTER_PROBE);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "volc", VOL_CENTER_PROBE, "[true,true,\"ytm,spotify,soundcloud\",true,\"false\"]"),
+        },
+        Step {
+            name: "the speaker opens the volume center: a row per service, inside the dock",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                c.scripts.remove("volc");
+                let _ = a.frame.evaluate_script("document.getElementById('vol-btn').click()");
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "volc", VOL_CENTER_PROBE, "[true,false,\"ytm,spotify,soundcloud\",true,\"true\"]"),
+        },
+        Step {
+            name: "Escape closes the volume center",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                c.scripts.remove("volc");
+                let _ = a.frame.evaluate_script("document.getElementById('vol-center').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "volc", VOL_CENTER_PROBE, "[true,true,\"ytm,spotify,soundcloud\",true,\"false\"]"),
+        },
+        Step {
+            name: "the sleep timer's choices open inside the dock, where a shown page cannot cover them",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                c.scripts.remove("sleepm");
+                let _ = a.frame.evaluate_script("document.getElementById('sleep-btn').click()");
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "sleepm", SLEEP_MENU_PROBE, "[false,6,true,true,\"true\"]"),
+        },
+        Step {
+            name: "Escape closes the sleep timer's choices",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                c.scripts.remove("sleepm");
+                let _ = a.frame.evaluate_script("document.getElementById('sleep-menu').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "sleepm", SLEEP_MENU_PROBE, "[true,6,true,true,\"false\"]"),
+        },
+        Step {
+            name: "every service's name fits its button in the rail",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                c.scripts.remove("rail");
+                eval_into(&a.frame, a, "rail", RAIL_PROBE);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "rail", RAIL_PROBE, "\"true,true,true\""),
+        },
+        Step {
+            name: "Home's top artists, albums and songs are buttons; a song plays again",
+            timeout_ms: 4_000,
+            action: |a, t, c| {
+                a.handle(FrameCmd::HomePanel(true), false, t);
+                c.scripts.remove("stats");
+                let _ = a.frame.evaluate_script(&STATS_LOAD.replace("DATA", STATS_DATA));
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "stats", STATS_PROBE, "[1,2,2,\"Play \\\"Song A\\\" in YouTube Music\"]"),
+        },
+        Step {
+            name: "an artist there is looked up in every service, showing artists",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("lookup");
+                let _ = a.frame.evaluate_script("document.querySelector('#st-artists button').click()");
+            },
+            check: |a, c, ms| {
+                probe_until(&a.frame, a, c, ms, "lookup", LOOKUP_PROBE, "[\"Chris Brown\",\"artists\"]")?;
+                ok_if(a.search.open && a.search.query() == "Chris Brown", || format!("open={} q={:?}", a.search.open, a.search.query()))
+            },
+        },
+        Step {
+            name: "an album there is looked up with its artist, showing albums",
+            timeout_ms: 5_000,
+            action: |a, t, c| {
+                c.scripts.remove("lookup");
+                c.scripts.remove("stats");
+                // Back to Home's stats first: the search replaced them.
+                let _ = a.frame.evaluate_script("document.getElementById('q').value='';document.getElementById('q').dispatchEvent(new Event('input',{bubbles:true}))");
+                a.handle(FrameCmd::HomePanel(true), false, t);
+                let _ = a.frame.evaluate_script(&format!("{};document.querySelector('#st-albums button').click()", STATS_LOAD.replace("DATA", STATS_DATA)));
+            },
+            check: |a, c, ms| {
+                probe_until(&a.frame, a, c, ms, "lookup", LOOKUP_PROBE, "[\"Indigo Chris Brown\",\"albums\"]")?;
+                ok_if(a.search.query() == "Indigo Chris Brown", || format!("q={:?}", a.search.query()))
+            },
+        },
+        Step {
+            name: "Home shows the real stats again, once every service has answered those searches",
+            timeout_ms: 15_000,
+            action: |a, _, c| {
+                c.scripts.remove("lookup");
+                let _ = a.frame.evaluate_script("document.getElementById('q').value='';document.getElementById('q').dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('st-albums').textContent=''");
+                a.push_home();
+                c.scripts.remove("stats");
+            },
+            check: |a, c, ms| {
+                // A late answer would otherwise land in the next steps' searches.
+                ok_if(Svc::ALL.iter().all(|&s| a.search.status(s) == &Status::Done && a.search.hits_query(s) == a.search.query()), || sides(a))?;
+                probe_until(&a.frame, a, c, ms, "stats", "document.getElementById('st-albums').textContent.indexOf('Indigo')", "-1")
+            },
+        },
+        Step {
+            name: "the heart presses SoundCloud's own like button",
+            timeout_ms: 6_000,
+            action: |a, t, _| {
+                let _ = a.frame.evaluate_script("document.activeElement.blur()");
+                a.handle(FrameCmd::Seek(3.0), false, t); // far from its end: the next step is about this same song
+                a.handle(FrameCmd::Like { svc: SC, q: None }, false, t);
+                eval_into(view_of(a, SC), a, "scLikes", CLOUD_LIKES_PROBE);
+            },
+            check: |a, c, ms| {
+                let liked = a.player.now_playing(0).and_then(|n| n.liked);
+                ok_if(liked == Some(true), || format!("liked {liked:?}"))?;
+                probe_until(view_of(a, SC), a, c, ms, "scLikes", CLOUD_LIKES_PROBE, "[true,0]")
+            },
+        },
+        Step {
+            name: "pressing it again does not undo the like (SoundCloud's button would)",
+            timeout_ms: 5_000,
+            action: |a, t, c| {
+                a.handle(FrameCmd::Like { svc: SC, q: None }, false, t);
+                c.scripts.remove("scLikes");
+            },
+            check: |a, c, ms| {
+                ok_if(ms >= 1_500, || "waiting".into())?;
+                probe_until(view_of(a, SC), a, c, ms, "scLikes", CLOUD_LIKES_PROBE, "[true,0]")
+            },
+        },
+        Step {
+            name: "a SoundCloud ad, with ad-mute on, is muted; the position bar is off",
+            timeout_ms: 5_000,
+            action: |a, t, c| {
+                a.set_setting("adMute", true);
+                c.stash.insert("adSong", title(a, SC));
+                // From its start: the stand-in's songs last 30 s, and this one must outlast the ad.
+                a.handle(FrameCmd::Seek(1.0), false, t);
+                fixture_ad(a, SC, 4);
+            },
+            check: |a, _, _| {
+                let np = a.player.now_playing(a.now_ms());
+                ok_if(a.player.in_ad(SC) && muted(a, SC) && !muted(a, Svc::Spotify) && np.is_some_and(|n| n.in_ad && !n.can_seek), || format!("in_ad={} muted={}", a.player.in_ad(SC), muted(a, SC)))
+            },
+        },
+        Step {
+            name: "after its ad the song goes on, with sound",
+            timeout_ms: 9_000,
+            action: nothing,
+            check: |a, c, _| {
+                let song = c.stash.get("adSong").cloned().unwrap_or_default();
+                ok_if(!song.is_empty() && !a.player.in_ad(SC) && !muted(a, SC) && playing(a, SC) && title(a, SC) == song, || format!("in_ad={} muted={} playing={} {:?} want {song:?}", a.player.in_ad(SC), muted(a, SC), playing(a, SC), title(a, SC)))
+            },
+        },
+        Step {
+            name: "search lists SoundCloud's results in a third column; a Go+ song is marked and has no +",
+            timeout_ms: 10_000,
+            action: |a, t, c| {
+                a.set_setting("adMute", false);
+                a.handle(FrameCmd::HomePanel(true), false, t);
+                a.handle(FrameCmd::Search("cloud".into()), false, t);
+                c.scripts.remove("cols");
+            },
+            check: |a, c, ms| {
+                let got: Vec<_> = hits(a, SC).iter().map(|h| (h.title.clone(), h.kind.key(), h.link.is_some(), h.subtitle.contains("Go+"))).collect();
+                let want = [("cloud artist", "profile", false, false), ("cloud song one", "song", true, false), ("cloud plus song", "song", false, true), ("cloud song two", "song", true, false), ("cloud set", "playlist", false, false)];
+                ok_if(got.len() == 5 && got.iter().zip(want).all(|(g, w)| (g.0.as_str(), g.1, g.2, g.3) == w), || format!("{got:?}"))?;
+                ok_if(!hits(a, Svc::Ytm).is_empty() && !hits(a, Svc::Spotify).is_empty(), || sides(a))?;
+                probe_until(&a.frame, a, c, ms, "cols", COLS_PROBE, "3")
+            },
+        },
+        Step {
+            name: "in a narrow window the three columns stack",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("cols");
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(820.0, 820.0));
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "cols", COLS_PROBE, "1"),
+        },
+        Step {
+            name: "songs of all three services wait in one queue",
+            timeout_ms: 5_000,
+            action: |a, t, _| {
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0));
+                a.handle(FrameCmd::QueueClear, false, t);
+                // SoundCloud's settled results: artist, song one, plus song, song two, set.
+                queue_hit(a, t, SC, 1);
+                queue_hit(a, t, Svc::Ytm, 0);
+                queue_hit(a, t, SC, 2); // the Go+ song: refused
+                queue_hit(a, t, SC, 3);
+                queue_hit(a, t, Svc::Spotify, 0);
+            },
+            check: |a, _, _| {
+                let want = [(SC, "cloud song one"), (Svc::Ytm, "cloud top song"), (SC, "cloud song two"), (Svc::Spotify, "cloud top song")].map(|(s, t)| (s, t.to_string()));
+                ok_if(queued(a) == want, || format!("{:?}", queued(a)))
+            },
+        },
+        Step {
+            name: "the queue starts with SoundCloud's song",
+            timeout_ms: 10_000,
+            action: |a, t, _| {
+                if let Some(id) = a.queue.items().first().map(|i| i.id) {
+                    a.handle(FrameCmd::QueuePlay(id), false, t);
+                }
+            },
+            check: |a, _, _| plays_only(a, SC, "cloud song one"),
+        },
+        Step {
+            name: "hand-off: SoundCloud is held before its end (its pause fades) and YouTube Music plays",
+            timeout_ms: 9_000,
+            action: |a, _, _| near_end(a, SC),
+            check: |a, _, _| {
+                plays_only(a, Svc::Ytm, "cloud top song")?;
+                ok_if(title(a, SC) == "cloud song one", || format!("SoundCloud went on to {:?}", title(a, SC)))
+            },
+        },
+        Step {
+            name: "hand-off back into SoundCloud",
+            timeout_ms: 10_000,
+            action: |a, _, _| near_end(a, Svc::Ytm),
+            check: |a, _, _| plays_only(a, SC, "cloud song two"),
+        },
+        Step {
+            name: "hand-off from a SoundCloud player that empties instead of pausing: Spotify plays",
+            timeout_ms: 9_000,
+            action: |a, _, _| near_end(a, SC),
+            check: |a, _, _| {
+                plays_only(a, Svc::Spotify, "cloud top song")?;
+                ok_if(title(a, SC) == "cloud song two" && queued(a).is_empty(), || format!("{:?} {:?}", title(a, SC), queued(a)))
+            },
+        },
+        Step {
+            name: "SoundCloud's heart on a Spotify song: its matches, one of them liked already",
+            timeout_ms: 8_000,
+            action: |a, t, _| a.handle(FrameCmd::Like { svc: SC, q: None }, false, t),
+            check: |a, _, _| {
+                let f = a.likes.finder.as_ref().ok_or("no list")?;
+                ok_if(f.status == LikeStatus::Ready && f.matches.len() == 3 && f.matches.iter().filter(|m| m.liked).count() == 1, || format!("{:?} {} matches", f.status, f.matches.len()))
+            },
+        },
+        Step {
+            name: "picking one likes it on SoundCloud",
+            timeout_ms: 6_000,
+            action: |a, t, c| {
+                if let Some(f) = a.likes.finder.clone()
+                    && let Some(m) = f.matches.iter().rfind(|m| !m.liked)
+                {
+                    a.handle(FrameCmd::LikePick { id: f.id, idx: m.idx }, false, t);
+                }
+                c.scripts.remove("scLiked");
+            },
+            check: |a, c, ms| {
+                ok_if(a.likes.saved_for(SC, &playing_key(a)), || format!("{:?}", like_status(a)))?;
+                probe_until(view_of(a, SC), a, c, ms, "scLiked", "window.__fixture.state().liked.filter(function(p){return /two$/.test(p)}).length", "1")
+            },
+        },
+        Step {
+            name: "the list closes; SoundCloud's page is back where it was",
+            timeout_ms: 6_000,
+            action: |_, _, c| {
+                c.scripts.remove("cloud");
+            },
+            check: |a, c, ms| {
+                ok_if(a.likes.finder.is_none(), || "still open".into())?;
+                probe_until(view_of(a, SC), a, c, ms, "cloud", "window.__fixture.state().page", "\"home\"").or_else(|_| ok_if(c.scripts.get("cloud").is_some_and(|p| p == "\"search\""), || format!("{:?}", c.scripts.get("cloud"))))
+            },
+        },
+        Step {
+            name: "a SoundCloud song that is not on its page in view plays from its own page, then the page steps back",
+            timeout_ms: 12_000,
+            action: |a, t, c| {
+                let _ = view_of(a, SC).evaluate_script("window.__fixture.go('/fxartist')");
+                a.handle(FrameCmd::Replay { svc: SC, link: "/duetport/fixture03".into() }, false, t);
+                c.scripts.remove("cloud");
+            },
+            check: |a, c, ms| {
+                plays_only(a, SC, "Cloud Three")?;
+                probe_until(view_of(a, SC), a, c, ms, "cloud", "[window.__fixture.state().now,window.__fixture.state().at]", "[\"/duetport/fixture03\",\"/fxartist\"]")
+            },
+        },
+        Step {
+            name: "then another: the track page's old Play button is not pressed for it",
+            timeout_ms: 12_000,
+            action: |a, t, c| {
+                eval_into(view_of(a, SC), a, "cloudPlays", "window.__fixture.state().plays");
+                a.handle(FrameCmd::Replay { svc: SC, link: "/duetport/fixture02".into() }, false, t);
+                c.scripts.remove("cloud");
+            },
+            check: |a, c, ms| {
+                plays_only(a, SC, "Cloud Two")?;
+                let before: i64 = c.scripts.get("cloudPlays").and_then(|v| v.parse().ok()).unwrap_or(-9);
+                probe_until(view_of(a, SC), a, c, ms, "cloud", CLOUD_PROBE, &format!("[\"/duetport/fixture02\",\"artist\",{}]", before + 1))
+            },
+        },
+        Step {
+            name: "that song, moved to 0:14 and paused",
+            timeout_ms: 5_000,
+            action: |a, t, _| a.handle(FrameCmd::Seek(14.0), false, t),
+            check: |a, c, ms| {
+                if ms > 600 && playing(a, SC) {
+                    a.page_cmd(SC, "pause", None);
+                }
+                ok_if(!playing(a, SC), || both(a))?;
+                probe_until(view_of(a, SC), a, c, ms, "cloud", "window.__fixture.state().t >= 14", "true")
+            },
+        },
+        Step {
+            name: "a paused SoundCloud song asked for again plays from its start, though its track page says Pause",
+            timeout_ms: 7_000,
+            action: |a, t, c| {
+                eval_into(view_of(a, SC), a, "cloudPlays", "window.__fixture.state().plays");
+                a.handle(FrameCmd::Replay { svc: SC, link: "/duetport/fixture02".into() }, false, t);
+                c.scripts.remove("cloud");
+            },
+            check: |a, c, ms| {
+                plays_only(a, SC, "Cloud Two")?;
+                probe_until(view_of(a, SC), a, c, ms, "cloud", "(function(){var s=window.__fixture.state();return [s.page,!s.paused&&s.t>0.5&&s.t<7]})()", "[\"artist\",true]")
+            },
+        },
+        Step {
+            name: "a SoundCloud song that stops by itself at its start is set going again",
+            timeout_ms: 12_000,
+            action: |a, t, c| {
+                a.handle(FrameCmd::Replay { svc: SC, link: "/duetport/fxstopscloud".into() }, false, t);
+                c.scripts.remove("cloud");
+            },
+            check: |a, c, ms| {
+                plays_only(a, SC, "Song fxstopscloud")?;
+                probe_until(view_of(a, SC), a, c, ms, "cloud", "(function(){var s=window.__fixture.state();return [s.now,!s.paused&&s.t>1.5]})()", "[\"/duetport/fxstopscloud\",true]")
+            },
+        },
+        Step {
+            name: "a SoundCloud song just started, for a pause",
+            timeout_ms: 8_000,
+            action: |a, t, _| a.handle(FrameCmd::Replay { svc: SC, link: "/duetport/fixture01".into() }, false, t),
+            check: |a, _, _| plays_only(a, SC, "Cloud One"),
+        },
+        Step {
+            name: "paused by the user right after its start, it stays paused",
+            timeout_ms: 7_000,
+            action: |a, t, _| a.handle(FrameCmd::Pause(Some(SC)), false, t),
+            check: |a, _, ms| ok_if(ms >= 4_500 && !playing(a, SC), || format!("{ms} ms, {}", both(a))),
+        },
+        Step {
+            name: "a SoundCloud ad, paused",
+            timeout_ms: 8_000,
+            action: |a, _, c| {
+                a.page_cmd(SC, "play", None);
+                eval_into(view_of(a, SC), a, "adsDone", "window.__fixture.state().adsDone");
+                let _ = view_of(a, SC).evaluate_script("setTimeout(function(){window.__fixture.ad(5)},400)");
+                c.scripts.remove("cloud");
+            },
+            check: |a, c, ms| {
+                if ms > 2_000 && playing(a, SC) {
+                    a.page_cmd(SC, "pause", None);
+                }
+                ok_if(ms > 2_000 && !playing(a, SC), || both(a))?;
+                probe_until(view_of(a, SC), a, c, ms, "cloud", "(function(){var s=window.__fixture.state();return [s.inAd,s.paused]})()", "[true,true]")
+            },
+        },
+        Step {
+            name: "a song asked for while that ad is paused: the ad plays out in full, then the song",
+            timeout_ms: 16_000,
+            action: |a, t, c| {
+                a.handle(FrameCmd::Replay { svc: SC, link: "/duetport/fixture03".into() }, false, t);
+                c.scripts.remove("cloud");
+            },
+            check: |a, c, ms| {
+                plays_only(a, SC, "Cloud Three")?;
+                let before: i64 = c.scripts.get("adsDone").and_then(|v| v.parse().ok()).unwrap_or(-9);
+                probe_until(view_of(a, SC), a, c, ms, "cloud", "(function(){var s=window.__fixture.state();return [s.now,s.inAd,!s.paused,s.adsDone]})()", &format!("[\"/duetport/fixture03\",false,true,{}]", before + 1))
+            },
+        },
+        Step {
+            name: "the lyrics panel says SoundCloud has none",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.scripts.remove("lyMsg");
+                a.handle(FrameCmd::LyricsPanel(true), false, t);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "lyMsg", LY_MSG_PROBE, "[false,\"SoundCloud does not show lyrics.\",false]"),
+        },
+        Step {
+            name: "Duetport's button on the second song inside a playlist's card adds that one, with the card's artist",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                a.handle(FrameCmd::LyricsPanel(false), false, t);
+                a.handle(FrameCmd::QueueClear, false, t);
+                a.show(SC);
+                let _ = view_of(a, SC).evaluate_script("window.__fixture.go('/search?q=card')");
+                c.scripts.remove("inSc");
+            },
+            check: |a, c, ms| {
+                if queued(a).is_empty() && ms > 1_200 && ms % 1000 < 200 {
+                    eval_into(view_of(a, SC), a, "inSc", &INPAGE_PROBE.replace("ytmusic-responsive-list-item-renderer", ".compactTrackList__item:nth-child(2) a.trackItem__trackTitle, ytmusic-responsive-list-item-renderer"));
+                }
+                let first = a.queue.items().first().map(|i| (i.title.clone(), i.artist.clone(), i.art.is_some()));
+                ok_if(first == Some(("Cloud Two".into(), "Test tones (soundcloud)".into(), true)), || format!("{first:?} {:?}", c.scripts.get("inSc")))
+            },
+        },
+        Step {
+            name: "a song asked for while such a card is on the page plays, not the card's first song",
+            timeout_ms: 10_000,
+            action: |a, t, _| a.handle(FrameCmd::Replay { svc: SC, link: "/duetport/fixture02".into() }, false, t),
+            check: |a, _, _| plays_only(a, SC, "Cloud Two"),
+        },
+        Step {
+            name: "Duetport's button on a song row of a SoundCloud playlist adds that song",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                a.handle(FrameCmd::LyricsPanel(false), false, t);
+                a.handle(FrameCmd::QueueClear, false, t);
+                a.show(SC);
+                let _ = view_of(a, SC).evaluate_script("window.__fixture.go('/duetport/sets/fxhome')");
+                c.scripts.remove("inSc");
+            },
+            check: |a, c, ms| {
+                if queued(a).is_empty() && ms > 800 && ms % 1000 < 200 {
+                    eval_into(view_of(a, SC), a, "inSc", &INPAGE_PROBE.replace("ytmusic-responsive-list-item-renderer", "a.trackItem__trackTitle, ytmusic-responsive-list-item-renderer"));
+                }
+                let first = a.queue.items().first().map(|i| (i.title.clone(), i.artist.clone(), i.art.is_some()));
+                ok_if(first == Some(("Cloud One".into(), "Test tones (soundcloud)".into(), true)), || format!("{first:?} {:?}", c.scripts.get("inSc")))
+            },
+        },
+        Step {
+            name: "the mini player has one heart too; pointing at it shows the others",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                a.open_mini(t);
+                c.scripts.remove("heart");
+                c.scripts.remove("heartAt");
+            },
+            check: |a, c, ms| {
+                let m = a.mini.as_ref().filter(|m| m.ready).ok_or("not open")?;
+                if !c.scripts.contains_key("heartAt") {
+                    eval_into(&m.view, a, "heartAt", HEART_AT);
+                } else if ms % 500 < 200 {
+                    point_at_heart(&m.view, c);
+                }
+                // The heart's words follow the song playing now: liked earlier in this run, or not.
+                let words = if a.player.get(SC).liked == Some(true) { "In your liked songs on" } else { "Like on" };
+                probe_until(&m.view, a, c, ms, "heart", HEART_PROBE, &format!("[true,\"soundcloud\",\"ytm,spotify\",100,true,\"{words} SoundCloud\"]"))
+            },
+        },
+        Step {
+            name: "SoundCloud switched off: it stops, its page is unloaded, and it is gone from the window",
+            timeout_ms: 6_000,
+            action: |a, t, c| {
+                a.close_mini();
+                c.scripts.remove("pieces");
+                a.handle(FrameCmd::Service { svc: SC, on: false }, false, t);
+            },
+            check: |a, c, ms| {
+                ok_if(a.view(SC).is_none() && !playing(a, SC) && a.player.shown != SC, || format!("view {} shown {:?}", a.view(SC).is_some(), a.player.shown))?;
+                probe_until(&a.frame, a, c, ms, "pieces", PIECES_PROBE, "[2,2,2,2,2,\"Search YouTube Music and Spotify\"]")
+            },
+        },
+        Step {
+            name: "that is saved; its queued song stays listed but is passed over",
+            timeout_ms: 8_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::HomePanel(true), false, t);
+                a.handle(FrameCmd::Search("after".into()), false, t);
+            },
+            check: |a, _, _| {
+                let disk = Settings::load(&a.settings_path).0;
+                ok_if(!disk.is_on(SC) && disk.is_on(Svc::Ytm) && disk.is_on(Svc::Spotify), || "not on disk".into())?;
+                ok_if(queued(a).len() == 1 && !a.queue.wants_hold(), || format!("{:?} hold={}", queued(a), a.queue.wants_hold()))?;
+                ok_if(hits(a, Svc::Spotify).len() == 4 && hits(a, SC).is_empty(), || sides(a))
+            },
+        },
+        Step {
+            name: "a YouTube Music song then offers Spotify's heart only",
+            timeout_ms: 8_000,
+            action: |a, _, c| {
+                a.page_cmd(Svc::Ytm, "play", None);
+                c.scripts.remove("heart");
+            },
+            check: |a, c, ms| {
+                ok_if(playing(a, Svc::Ytm), || both(a))?;
+                let got = c.scripts.get("heart").cloned().unwrap_or_default();
+                if !got.starts_with("[true,\"ytm\",\"spotify\",") && ms % 400 < 200 {
+                    eval_into(&a.frame, a, "heart", HEART_PROBE);
+                }
+                ok_if(got.starts_with("[true,\"ytm\",\"spotify\","), || got.clone())
+            },
+        },
+        Step {
+            name: "switched on again: it loads and is back in its places",
+            timeout_ms: 15_000,
+            action: |a, t, c| {
+                a.handle(FrameCmd::QueueClear, false, t);
+                c.scripts.remove("pieces");
+                a.handle(FrameCmd::Service { svc: SC, on: true }, false, t);
+            },
+            check: |a, c, ms| {
+                ok_if(a.view(SC).is_some() && a.player.get(SC).loaded, || "not loaded".into())?;
+                probe_until(&a.frame, a, c, ms, "pieces", PIECES_PROBE, "[3,3,3,3,3,\"Search YouTube Music, Spotify and SoundCloud\"]")
+            },
+        },
+        Step {
+            name: "and plays again",
+            timeout_ms: 8_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::HomePanel(false), false, t);
+                a.page_cmd(SC, "play", None);
+            },
+            check: |a, _, _| plays_only(a, SC, "Cloud One"),
         },
     ]
 }
@@ -1866,7 +2612,12 @@ pub struct SelfTest {
 
 impl SelfTest {
     pub fn new(report: PathBuf, data: PathBuf) -> SelfTest {
-        SelfTest { report, data, steps: steps(), idx: 0, started: None, total: Instant::now(), ctx: Ctx::default(), results: Vec::new() }
+        // The last two take YouTube Music's page away for a moment: they stay last.
+        let mut all = steps();
+        let last = all.split_off(all.len() - 2);
+        all.extend(soundcloud_steps());
+        all.extend(last);
+        SelfTest { report, data, steps: all, idx: 0, started: None, total: Instant::now(), ctx: Ctx::default(), results: Vec::new() }
     }
 
     pub fn script_result(&mut self, key: String, value: String) {

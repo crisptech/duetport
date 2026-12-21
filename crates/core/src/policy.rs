@@ -6,7 +6,7 @@
 use crate::protocol::Track;
 use crate::svc::Svc;
 
-/// Spotify's ads show as metadata titled "Advertisement" with no artist (seen 2026-12-16).
+/// SoundCloud and YouTube Music mark their ads in the page (the hint). Spotify's also show as metadata titled "Advertisement" with no artist (seen 2026-12-16).
 pub fn is_ad(svc: Svc, meta: Option<&Track>, page_hint: bool) -> bool {
     if page_hint {
         return true;
@@ -44,6 +44,13 @@ mod tests {
         assert!(!is_ad(Svc::Ytm, Some(&t("The Right Perspective", "Meineke Car Care Centers, Inc.")), false));
         assert!(is_ad(Svc::Ytm, Some(&t("The Right Perspective", "Meineke Car Care Centers, Inc.")), true));
         assert!(!is_ad(Svc::Ytm, Some(&t("Advertisement", "")), false));
+    }
+
+    #[test]
+    fn soundcloud_ad_only_from_page_hint() {
+        // While an ad plays, the metadata is still the last song's.
+        assert!(!is_ad(Svc::SoundCloud, Some(&t("Last Song", "Band")), false));
+        assert!(is_ad(Svc::SoundCloud, Some(&t("Last Song", "Band")), true));
     }
 
     #[test]

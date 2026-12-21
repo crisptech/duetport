@@ -1,11 +1,12 @@
 :root {
   --bg: #15151c; --raised: #23232d; --text: #efeef4; --muted: #9d9cab;
-  --ytm: #ff0033; --ytm-ink: #ffffff; --spo: #1ed760; --spo-ink: #000000; --tone: #c9c7d6; --ink: #0e0e12; --dot: #ffffff; --warn: #ffcf7a;
+  --ytm: #ff0033; --ytm-ink: #ffffff; --spo: #1ed760; --spo-ink: #000000; --sc: #ff7700; --sc-ink: #1a0b00; --tone: #c9c7d6; --ink: #0e0e12; --dot: #ffffff; --warn: #ffcf7a;
   color-scheme: dark;
 }
 /* --ink: the record's label ring and text on the tone; --dot: the record's center. */
 [data-svc="ytm"] { --tone: var(--ytm); --ink: var(--ytm-ink); --dot: #0c0c10; }
 [data-svc="spotify"] { --tone: var(--spo); --ink: var(--spo-ink); --dot: #ffffff; }
+[data-svc="soundcloud"] { --tone: var(--sc); --ink: var(--sc-ink); --dot: #ffffff; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
 body {
@@ -50,11 +51,24 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .win { display: flex; flex-direction: column; gap: 4px; align-self: stretch; justify-content: center; }
 .win button { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: #8d8c99; }
 .win button:hover { background: var(--raised); color: #fff; }
-/* Hearts, as in the dock: the playing service likes it there; the other opens the main window's list. */
-.hearts { display: flex; flex-direction: column; gap: 2px; flex: none; }
+/* The heart, as in the dock: the others slide out to its left, over the end of the title, and open
+   the main window's list. */
+.hearts { display: flex; flex: none; z-index: 5; }
+.hearts .more {
+  position: absolute; right: 100%; top: 50%; display: flex; flex-direction: row-reverse; gap: 2px; padding: 2px 0 2px 4px; border-radius: 14px 0 0 14px;
+  background: var(--raised); opacity: 0; pointer-events: none;
+  transform: translate(8px, -50%); clip-path: inset(0 0 0 100%);
+  transition: opacity 0.14s ease, transform 0.18s ease, clip-path 0.18s ease;
+}
+.hearts:is(:hover, .open, :has(:focus-visible)) .more { opacity: 1; pointer-events: auto; transform: translate(0, -50%); clip-path: inset(0); }
+.hearts:is(:hover, .open, :has(:focus-visible)):has(.more:not([hidden])) > .heart { background: var(--raised); box-shadow: 0 0 0 2px var(--raised); border-radius: 0 14px 14px 0; }
+@media (prefers-reduced-motion: reduce) { .hearts .more { transition: none; } }
 .heart { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; color: var(--tone); }
 .heart path { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linejoin: round; }
 .heart:hover { background: var(--raised); }
+/* A round ring inside the pill the hearts share: outside it, the next heart would cut it open. */
+.heart:focus-visible { outline: none; }
+.heart:focus-visible svg { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 50%; }
 .heart.liked path { fill: currentColor; }
 /* Add the song playing to Duetport's queue. */
 .qadd { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: #b9b8c6; }

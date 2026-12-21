@@ -11,13 +11,16 @@
 // (open a track link and start it), picks() (what the site's home page shows), likeNow() (the
 // playing song's like button: { button, liked }), likeOf(item) (a search result's) and
 // rowAt(el) (the song row `el` is in: { row, link, title, artist, art }, or null). SVC.playing()
-// (whether the page's music plays) and SVC.touchedAt() (the last real click or key) are added here.
+// (whether the page's music plays), SVC.media() (its media element) and SVC.touchedAt() (the last
+// real click or key) are added here.
 // dropPlay() (another command takes over from a start still being watched).
 // lyrics (optional): the site's own lyrics for the playing song: state() = 'open', 'closed',
 // 'off' (none for this song), 'signin' or null (its button is not there), isOpen() (also while
 // off), busy() (optional: not to be pressed now), press(on), read() =
 // { lines: [{ text, start }], credit }.
 // canSeek() and seek(seconds) (optional): for a site without a seek handler of its own.
+// ownAudioGraph (optional, true): the site plays through Web Audio itself, so the volume boost
+// never routes its media elements (that would take them from the site's own graph).
 (function (CFG, SVC) {
   'use strict';
   if (window.top !== window) return;
@@ -111,9 +114,11 @@
     if (el.__dpSeen) return;
     el.__dpSeen = true;
     if (level !== 1) applyVolume(el);
+    if (level > 1 && !el.paused) route(el);
     for (const ev of ['play', 'playing', 'pause', 'ended', 'durationchange', 'seeked', 'emptied']) {
       el.addEventListener(ev, () => {
         if (ev === 'playing' || ev === 'play') { const j = els.indexOf(el); if (j > 0) { els.splice(j, 1); els.unshift(el); } }
+        if (ev === 'playing' && level > 1) route(el);
         main = pick();
         if (el === main) sendPlayback(ev === 'seeked' || ev === 'playing');
       });
@@ -132,7 +137,7 @@
   // on to a song of its own choosing, and says so ('ended'). Never during an ad: an ad always
   // plays to its end. A song held once is not held again if the user plays its last moment.
   const HOLD_LEAD_S = 1.5; // from here to the end a timer is set, finer than timeupdate's ~250 ms
-  const HOLD_CUT_S = 0.12; // the pause lands this long before the end
+  const HOLD_CUT_S = 0.12; // the pause lands this long before the end (SVC.holdCut: a site that fades first)
   let hold = false;
   let holdTimer = 0;
   let heldSong = '';
@@ -145,13 +150,19 @@
     el.__dpHeld = true;
     let force = 0;
     let forced = false;
-    const done = () => {
+    const from = el.duration - el.currentTime;
+    const asked = Date.now();
+    // SoundCloud sometimes empties its player instead of pausing it, with no pause event (seen
+    // 2026-12-19). That is as good as paused; how much was left then follows from the request.
+    const done = (ev) => {
       el.removeEventListener('pause', done);
+      el.removeEventListener('emptied', done);
       clearTimeout(force);
-      post('ended', { held: true, left: Math.max(0, el.duration - el.currentTime), forced });
+      post('ended', { held: true, left: Math.max(0, ev.type === 'emptied' ? from - (Date.now() - asked) / 1000 : el.duration - el.currentTime), forced });
       setTimeout(() => { el.__dpHeld = false; }, 1000);
     };
     el.addEventListener('pause', done);
+    el.addEventListener('emptied', done);
     // The site's own pause keeps its own state right (a media element paused behind Spotify's
     // back left its button on "Pause" once). Only if the site does nothing is the media paused.
     if (call('pause')) force = setTimeout(() => { if (!el.paused) { forced = true; el.pause(); } }, 400);
@@ -166,7 +177,7 @@
     if (!isFinite(d) || d < 5) return;
     const left = (d - el.currentTime) / (el.playbackRate || 1);
     if (left > HOLD_LEAD_S || left <= 0) return;
-    holdTimer = setTimeout(() => holdNow(el), Math.max(0, (left - HOLD_CUT_S) * 1000));
+    holdTimer = setTimeout(() => holdNow(el), Math.max(0, (left - (SVC.holdCut || HOLD_CUT_S)) * 1000));
   }
   const setHold = (on) => {
     hold = !!on;
@@ -175,13 +186,14 @@
   const HMP = HTMLMediaElement.prototype;
 
   // ---- Volume -------------------------------------------------------------------------------
-  // Duetport's own level for this service scales whatever the site sets with its own slider:
-  // the element plays at site volume x level, and the site still reads back its own value, so
-  // the two never fight. The level goes through a square, so half way sounds about half as loud.
+  // Duetport's own level for this service, 0 to 2, scales whatever the site sets with its own
+  // slider: up to 1 the element plays at site volume x level, and the site still reads back its
+  // own value, so the two never fight. That part goes through a square, so half way sounds about
+  // half as loud. Above 1 the element stays at the site's volume and the boost below raises it.
   let level = 1;
   const siteVol = new WeakMap();
   const VOL = Object.getOwnPropertyDescriptor(HMP, 'volume');
-  const gainOf = () => level * level;
+  const gainOf = () => Math.min(1, level) * Math.min(1, level);
   const applyVolume = (el) => {
     if (!VOL) return;
     const v = siteVol.has(el) ? siteVol.get(el) : VOL.get.call(el);
@@ -200,12 +212,133 @@
       },
     });
   }
+
+  // ---- Boost above 100% ----------------------------------------------------------------------
+  // A media element cannot play louder than its volume of 1, so past 100% the sound goes
+  // through Web Audio: a gain of `level` (2 = twice the amplitude) and a limiter that keeps
+  // peaks under full scale instead of clipping. Two ways in:
+  // - a site that plays through Web Audio itself (SoundCloud) has whatever it connects to the
+  //   speakers redirected into our gain, from the page's first script on;
+  // - for plain media elements (YouTube Music, Spotify) we route the element ourselves, but only
+  //   once the level goes past 100%: until then nothing changes for them.
+  // At 100% or less the gain is 1 and the limiter is left out, so the sound is untouched.
+  const AN = window.AudioNode && AudioNode.prototype;
+  const origConnect = AN && AN.connect;
+  const origDisconnect = AN && AN.disconnect;
+  const boosts = []; // { ctx, gain, limit, limited, inputs, meters }
+  const ours = new WeakSet(); // our own nodes, which connect straight through
+  const siteRouted = new WeakSet(); // elements the site put into Web Audio itself
+  const routed = new WeakSet(); // elements we put into Web Audio
+  const routedEls = [];
+  let ownCtx = null;
+  // Our context runs only while one of its elements plays. A running context, even a silent one,
+  // stalls the timers of a hidden page (a 2 s timer had not fired after 5 s; seen 2026-12-20),
+  // and the hidden pages' searches and queue holds run on timers.
+  const syncCtx = () => {
+    if (!ownCtx || ownCtx.state === 'closed') return;
+    const busy = routedEls.some((e) => !e.paused);
+    if (busy && ownCtx.state !== 'running') ownCtx.resume().catch(() => {});
+    else if (!busy && ownCtx.state === 'running') ownCtx.suspend().catch(() => {});
+  };
+  const boostGain = () => Math.max(1, Math.min(2, level));
+  const wireBoost = (b) => {
+    const g = boostGain();
+    b.gain.gain.setTargetAtTime(g, b.ctx.currentTime, 0.02);
+    const limited = g > 1;
+    if (limited === b.limited) return;
+    b.limited = limited;
+    try {
+      origDisconnect.call(b.gain);
+      origConnect.call(b.gain, limited ? b.limit : b.ctx.destination);
+      if (b.meters) origConnect.call(b.gain, b.meters.gained);
+    } catch (e) { /* a closed context: nothing to wire */ }
+  };
+  const boostOf = (ctx) => {
+    let b = boosts.find((x) => x.ctx === ctx);
+    if (b) return b;
+    const gain = ctx.createGain();
+    const limit = ctx.createDynamicsCompressor();
+    limit.threshold.value = -1; limit.knee.value = 0; limit.ratio.value = 20;
+    limit.attack.value = 0.001; limit.release.value = 0.1;
+    ours.add(gain); ours.add(limit);
+    origConnect.call(limit, ctx.destination);
+    b = { ctx, gain, limit, limited: null, inputs: [], meters: null };
+    boosts.push(b);
+    wireBoost(b);
+    return b;
+  };
+  // The speakers of any context, in any frame: a node that is its own context's destination.
+  const isDest = (d) => !!d && typeof d === 'object' && !!d.context && d.context.destination === d;
+  const patched = new WeakSet();
+  const patchAudio = (win) => {
+    const P = win && win.AudioNode && win.AudioNode.prototype;
+    if (!P || patched.has(P) || !origConnect || !origDisconnect) return;
+    patched.add(P);
+    P.connect = function (dest) {
+      if (isDest(dest) && !ours.has(this)) {
+        const b = boostOf(dest.context);
+        origConnect.apply(this, [b.gain].concat(Array.prototype.slice.call(arguments, 1)));
+        b.inputs.push(this);
+        if (b.meters) origConnect.call(this, b.meters.pre);
+        return dest;
+      }
+      return origConnect.apply(this, arguments);
+    };
+    P.disconnect = function (dest) {
+      if (isDest(dest) && !ours.has(this)) {
+        const b = boosts.find((x) => x.ctx === dest.context);
+        return b ? origDisconnect.apply(this, [b.gain].concat(Array.prototype.slice.call(arguments, 1))) : undefined;
+      }
+      return origDisconnect.apply(this, arguments);
+    };
+    const AC = win.AudioContext && win.AudioContext.prototype;
+    const mes = AC && AC.createMediaElementSource;
+    if (mes) AC.createMediaElementSource = function (el) { if (!routed.has(el)) siteRouted.add(el); return mes.apply(this, arguments); };
+  };
+  patchAudio(window);
+  // A site can take fresh audio classes from a blank frame of its own (SoundCloud does), so a
+  // same-origin frame is patched the moment the page first reaches into it.
+  const IF = window.HTMLIFrameElement && HTMLIFrameElement.prototype;
+  for (const name of ['contentWindow', 'contentDocument']) {
+    const d = IF && Object.getOwnPropertyDescriptor(IF, name);
+    if (!d || !d.get) continue;
+    Object.defineProperty(IF, name, {
+      configurable: true, enumerable: d.enumerable,
+      get() {
+        const v = d.get.call(this);
+        try { patchAudio(name === 'contentWindow' ? v : v && v.defaultView); } catch (e) { /* another origin: not ours to touch */ }
+        return v;
+      },
+    });
+  }
+  const route = (el) => {
+    if (level <= 1 || el.muted || routed.has(el) || siteRouted.has(el) || !window.AudioContext || !origConnect || SVC.ownAudioGraph) return;
+    try {
+      if (!ownCtx) ownCtx = new AudioContext();
+      // Never route into a context that is not running: the element would go silent.
+      if (ownCtx.state !== 'running') { ownCtx.resume().then(() => { if (ownCtx.state === 'running') route(el); }, () => {}); return; }
+      routed.add(el);
+      const src = ownCtx.createMediaElementSource(el);
+      routedEls.push(el);
+      for (const ev of ['play', 'playing', 'pause', 'ended', 'emptied']) el.addEventListener(ev, syncCtx);
+      ours.add(src);
+      const b = boostOf(ownCtx);
+      origConnect.call(src, b.gain);
+      b.inputs.push(src);
+      if (b.meters) origConnect.call(src, b.meters.pre);
+    } catch (e) {
+      routed.delete(el);
+      siteRouted.add(el);
+    }
+  };
   const setLevel = (v) => {
     const n = Number(v);
-    if (!(n >= 0 && n <= 1)) return;
+    if (!(n >= 0 && n <= 2)) return;
     level = n;
     const all = new Set(els.concat(Array.from(document.querySelectorAll('audio, video'))));
     all.forEach(applyVolume);
+    boosts.forEach(wireBoost);
+    if (level > 1) all.forEach((el) => { if (!el.paused) route(el); });
   };
 
   const origPlay = HMP.play;
@@ -246,17 +379,36 @@
   // Where the page was before a like search moved it to the site's search page; it goes back
   // there when the like list closes, so the user finds the page as they left it.
   let likeFrom = null;
+  // While the page is stepping back: { from, next }. A step cannot be called off, so a search
+  // that arrives then waits in `next` for it to land (else the step undoes the new search).
+  let backing = null;
+  // Runs fn in a task of its own, at once also in a hidden page (whose timers may wait 1 s).
+  const soon = (fn) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); fn(); }; c.port2.postMessage(0); };
   const likeEnd = () => {
+    if (backing && backing.next && backing.next.mode === 'like') backing.next = null;
     const from = likeFrom;
     likeFrom = null;
     if (srch && srch.mode === 'like') { srch = null; stopWatching(); }
     try { if (SVC.likeEnd) SVC.likeEnd(); } catch (_) { /* page changed */ }
-    if (!from) return;
+    if (!from || backing) return;
     // One step back per search it made (the user may have changed the words), at most 3.
     let tries = 0;
+    const me = backing = { from, next: null };
     const step = () => {
-      if (location.href === from || tries++ >= 3) return;
-      const popped = () => { removeEventListener('popstate', popped); setTimeout(step, 50); };
+      const next = me.next;
+      if (next || location.href === from || tries++ >= 3) {
+        backing = null;
+        if (next) {
+          if (next.mode === 'like') likeFrom = from; // it still ends where the user was
+          searchStart(next.a, next.mode);
+        }
+        return;
+      }
+      let landed = false;
+      const land = () => { if (landed) return; landed = true; removeEventListener('popstate', popped); clearTimeout(late); soon(step); };
+      // Sites send popstate events of their own; only the browser's is our step landing.
+      const popped = (e) => { if (e.isTrusted) land(); };
+      const late = setTimeout(land, 1500);
       addEventListener('popstate', popped);
       history.back();
     };
@@ -403,6 +555,7 @@
   };
   const searchStart = (a, mode) => {
     if (!a || typeof a.q !== 'string') return;
+    if (backing) { backing.next = { a, mode }; return; }
     if (mode === 'like' && likeFrom === null) likeFrom = location.href;
     stopWatching();
     let before = '';
@@ -677,6 +830,7 @@
   };
   const playing = () => !!(main && !main.paused && !main.ended);
   SVC.playing = playing;
+  SVC.media = () => main;
   SVC.touchedAt = () => lastInput;
   const cmd = (name, arg) => {
     if (SVC.dropPlay && /^(pause|toggle|next|previous|pick|openPick)$/.test(name)) SVC.dropPlay();
@@ -712,9 +866,29 @@
         break;
     }
   };
+  // meter(): for tests, the sound going into the boost and coming out of it, each as
+  // [rms, peak] over the last 2048 samples. Its taps are added on the first call and change
+  // nothing that is heard.
+  const meter = () => boosts.map((b) => {
+    if (!b.meters) {
+      const pre = b.ctx.createAnalyser(), gained = b.ctx.createAnalyser(), limited = b.ctx.createAnalyser();
+      [pre, gained, limited].forEach((n) => { n.fftSize = 2048; ours.add(n); });
+      b.inputs.forEach((n) => origConnect.call(n, pre));
+      origConnect.call(b.gain, gained);
+      origConnect.call(b.limit, limited);
+      b.meters = { pre, gained, limited, buf: new Float32Array(2048) };
+    }
+    const m = b.meters;
+    const lv = (n) => { n.getFloatTimeDomainData(m.buf); let q = 0, top = 0; for (const x of m.buf) { q += x * x; top = Math.max(top, Math.abs(x)); } return [+Math.sqrt(q / m.buf.length).toFixed(4), +top.toFixed(3)]; };
+    return { gain: +b.gain.gain.value.toFixed(3), limited: b.limited, pre: lv(m.pre), post: lv(b.limited ? m.limited : m.gained) };
+  });
   // sound(el): read only, for the self-test: our level, what the site set, what actually plays.
-  const sound = (el) => ({ level, site: el ? el.volume : null, played: el && VOL ? VOL.get.call(el) : null });
-  Object.defineProperty(window, '__duetport', { value: Object.freeze({ cmd, sound }) });
+  const sound = (el) => ({
+    level, site: el ? el.volume : null, played: el && VOL ? VOL.get.call(el) : null,
+    boost: boosts.map((b) => +b.gain.gain.value.toFixed(3)), limited: boosts.some((b) => b.limited),
+    routed: el ? routed.has(el) : null, siteRouted: el ? siteRouted.has(el) : null, ctx: ownCtx ? ownCtx.state : null,
+  });
+  Object.defineProperty(window, '__duetport', { value: Object.freeze({ cmd, sound, meter }) });
 
   post('ready', { url: location.origin + location.pathname });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', applyTheme, { once: true });

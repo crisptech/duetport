@@ -1,0 +1,13 @@
+/* Duetport's light restyle of SoundCloud's site. Turned off in Settings > Restyle pages.
+   Cosmetic only: never hides content, ads or prompts. */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: #3b3b46 transparent;
+}
+::selection {
+  background: #ff770055;
+}
+:focus-visible {
+  outline: 2px solid #ff7700 !important;
+  outline-offset: 2px;
+}

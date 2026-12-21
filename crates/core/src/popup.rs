@@ -50,7 +50,7 @@ impl Popup {
 // ---- The Windows notification -------------------------------------------------------------
 
 /// The artwork is fetched only from the services' own image servers, over https.
-const ART_HOSTS: [&str; 6] = ["i.ytimg.com", ".googleusercontent.com", ".ggpht.com", "i.scdn.co", ".scdn.co", ".spotifycdn.com"];
+const ART_HOSTS: [&str; 7] = [".sndcdn.com", "i.ytimg.com", ".googleusercontent.com", ".ggpht.com", "i.scdn.co", ".scdn.co", ".spotifycdn.com"];
 /// Fetching the artwork gives up past this size.
 pub const ART_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// Artwork files kept in the cache folder (the newest; older ones are deleted).
@@ -137,12 +137,14 @@ mod tests {
     fn artwork_only_from_the_services_image_servers() {
         assert_eq!(art_url("https://i.scdn.co/image/ab67616d0000b273"), Some(("i.scdn.co".into(), "/image/ab67616d0000b273".into())));
         assert_eq!(art_url("https://lh3.googleusercontent.com/abc=w544-h544"), Some(("lh3.googleusercontent.com".into(), "/abc=w544-h544".into())));
+        assert_eq!(art_url("https://i1.sndcdn.com/artworks-x-t500x500.jpg"), Some(("i1.sndcdn.com".into(), "/artworks-x-t500x500.jpg".into())));
         assert_eq!(art_url("https://i.ytimg.com/vi/x/hqdefault.jpg?sqp=1#f"), Some(("i.ytimg.com".into(), "/vi/x/hqdefault.jpg?sqp=1".into())));
         for bad in [
             "http://i.scdn.co/image/x",
             "https://example.com/a.jpg",
             "https://scdn.co.evil.com/a.jpg",
             "https://evilscdn.co/a.jpg",
+            "https://evilsndcdn.com/a.jpg",
             "https://user@i.scdn.co/x",
             "https://i.scdn.co:8443/x",
             "https://i.scdn.co/a b",

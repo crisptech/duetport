@@ -43,6 +43,29 @@
     return b ? { button: b, liked: r.getAttribute('like-status') === 'LIKE' } : null;
   };
   const visible = (el) => !!el && el.isConnected && !el.disabled && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  // Since 2026-12-20 a search's song rows have no like button (only episodes keep one): "Add to
+  // liked songs" is an item of the row's Action menu, and the row's data says it has one. The
+  // menu is opened, that item (never "Remove from liked songs") is pressed, and the menu closes
+  // by itself; a song the menu shows as liked already is marked so, and the menu is closed.
+  const menuLiked = new WeakMap();
+  const hasMenuLike = (row) => !!row && row.isConnected && JSON.stringify((row.data && row.data.menu) || {}).includes('"likeEndpoint"');
+  const dropdown = () => document.querySelector('ytmusic-popup-container tp-yt-iron-dropdown');
+  const menuLike = (row) => {
+    const b = row.querySelector('ytmusic-menu-renderer button');
+    if (!b) return;
+    b.click();
+    const until = Date.now() + 2000;
+    const look = () => {
+      const pop = dropdown();
+      const item = pop && pop.opened && Array.from(pop.querySelectorAll('ytmusic-toggle-menu-service-item-renderer')).find((x) => /liked songs/i.test(x.innerText || ''));
+      if (!item) { if (Date.now() < until) setTimeout(look, 100); else if (pop && pop.close) pop.close(); return; }
+      const text = (item.innerText || '').trim();
+      if (/^add to liked songs$/i.test(text)) { item.click(); menuLiked.set(row, true); return; }
+      if (/^remove from liked songs$/i.test(text)) menuLiked.set(row, true);
+      if (pop.close) pop.close();
+    };
+    setTimeout(look, 100);
+  };
   const VIDEO_ID = /^[A-Za-z0-9_-]{6,40}$/;
 
   return {
@@ -104,7 +127,10 @@
         const a = document.querySelector('ytmusic-search-page a[href="' + CSS.escape(it.href) + '"]');
         it.row = a && a.closest('ytmusic-responsive-list-item-renderer');
       }
-      return likeIn(it.row);
+      const own = likeIn(it.row);
+      if (own || !hasMenuLike(it.row)) return own;
+      const row = it.row;
+      return { button: { click() { menuLike(row); } }, liked: menuLiked.get(row) === true };
     },
     // The site's own in-page navigation to the song (seen 2026-12-18: playing 0.24-0.51 s later,
     // no reload). If the address does not follow, the watch address is loaded instead (1.5 s,
