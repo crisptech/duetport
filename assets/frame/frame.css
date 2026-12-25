@@ -346,6 +346,7 @@ kbd {
 }
 .row b { display: block; font-weight: 600; font-size: 14px; }
 .row small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; max-width: 470px; }
+.row #discord-link { color: var(--text); }
 .btns { display: flex; gap: 8px; }
 .ghost { padding: 7px 14px; border-radius: 10px; border: 1px solid var(--line-hi); background: var(--card); }
 .ghost:hover { background: var(--card-hi); }
@@ -426,7 +427,12 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
   padding: 7px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 650;
   background: var(--warn); color: #1c1608;
 }
-.skip:hover { filter: brightness(1.08); }
+/* The service's own Skip button is shown on top of this one, in exactly its size. */
+.skip.room { padding: 0; justify-content: center; overflow: hidden; line-height: 1.4; }
+.skip span { white-space: nowrap; }
+/* Always its own layer: made anew each time, it would be missing for a moment. */
+.skip { will-change: transform; }
+.skip:not(.room):hover { filter: brightness(1.08); }
 .transport { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .transport .buttons { display: flex; align-items: center; gap: 14px; }
 .round { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
@@ -469,6 +475,11 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
 .lp-txt { flex: 1; min-width: 0; }
 .lp-txt h3 { margin: 0; font-family: var(--display); font-size: 16px; font-weight: 650; }
 .lp-txt p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lp-tabs { display: flex; gap: 6px; }
+.lp-tabs button { display: inline-flex; align-items: center; flex: 1; justify-content: center; height: 34px; padding: 0 10px; border-radius: 10px; font-size: 12.5px; font-weight: 600; color: var(--muted); background: var(--raised); border: 1px solid transparent; }
+.lp-tabs button:hover { color: var(--text); }
+.lp-tabs button[aria-pressed="true"] { color: var(--text); background: color-mix(in srgb, var(--tone) 16%, var(--card)); border-color: color-mix(in srgb, var(--tone) 55%, transparent); }
+.lp-tabs button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .lp-form { display: flex; gap: 8px; }
 .lp-form input {
   flex: 1; min-width: 0; height: 36px; padding: 0 12px; border-radius: 10px; font: inherit; font-size: 13.5px;
@@ -576,8 +587,35 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
 .sleep-menu button[aria-checked="true"] { color: #101015; background: var(--good); font-weight: 650; }
 
 /* ---- search: add a song to the queue ---- */
+.rowheart {
+  flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+  color: var(--faint); transition: color 0.12s, background 0.12s;
+}
+.rowheart path { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linejoin: round; }
+.rowheart:hover, .rowheart:focus-visible { color: var(--text); background: var(--raised); }
+.rowheart.liked path { fill: currentColor; }
+.rowheart.liked { color: var(--text); }
+/* On Home a heart shows with the pointer (or the keyboard) on its song; a liked one stays. */
+.cell { position: relative; min-width: 0; }
+.cell > .chip { width: 100%; }
+.cell > .tile { width: calc(100% + 16px); }
+.cell > .rowheart { position: absolute; z-index: 1; }
+.cell .chip ~ .rowheart { right: 8px; top: 13px; background: var(--card-hi); }
+.cell .tile ~ .rowheart { right: 6px; top: 6px; background: rgba(12, 12, 16, 0.78); color: #fff; }
+.cell .rowheart:hover, .cell .rowheart:focus-visible { background: var(--raised); }
+.cell:is(:hover, :focus-within) .chip { padding-right: 46px; }
+.cell:is(:hover, :focus-within) .chip .disc { display: none; }
+@media (hover: hover) {
+  .cell > .rowheart:not(.liked), .tops .rowheart:not(.liked) { opacity: 0; }
+  .cell:hover > .rowheart, .tops li:hover .rowheart, .cell:focus-within > .rowheart, .tops li:focus-within .rowheart { opacity: 1; }
+}
+.tops .rowheart { width: 26px; height: 26px; margin: -3px 0; }
 .hits li.can-add { display: flex; align-items: center; gap: 2px; }
 .hits li.can-add .hit { flex: 1; min-width: 0; }
+/* The top result keeps its width for the title: its buttons stand in one column. */
+.hits li.can-add:has(> .hit.top) { display: grid; grid-template-columns: minmax(0, 1fr) 34px; grid-auto-flow: row; align-content: center; row-gap: 2px; }
+.hits li.can-add > .hit.top { grid-row: 1 / span 3; }
+.hits li.can-add:has(> .hit.top) > :not(.hit) { grid-column: 2; align-self: center; }
 .add {
   flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
   color: var(--faint); transition: color 0.12s, background 0.12s;

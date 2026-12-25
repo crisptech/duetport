@@ -13,6 +13,7 @@
     const setImg = (img, src) => { if (src) { if (img.getAttribute('src') !== src) img.src = src; img.hidden = false; } else img.hidden = true; };
     if (np) document.body.dataset.svc = np.svc; else delete document.body.dataset.svc;
     $('skip-ad').hidden = !(np && np.canSkipAd);
+    Services.skipRoom($('skip-ad'), np, 'mini', post);
     setImg($('bg'), np && np.artwork);
     if (np) {
       $('title').textContent = np.title || (np.inAd ? 'Advertisement' : np.label);

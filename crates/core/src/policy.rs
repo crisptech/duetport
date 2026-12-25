@@ -1,7 +1,7 @@
 //! Ad detection and mute decisions. The app never blocks, skips or speeds up ads by itself: the
-//! ad-mute setting only mutes that service's view while the ad plays, and the Skip ad button only
-//! acts when the service offers its own Skip button and the user clicks: it tries that button,
-//! and if the site ignores the press it brings the site's page up so the user presses Skip there.
+//! ad-mute setting only mutes that service's view while the ad plays, and a skip is always
+//! the user's own press on the service's own Skip button, which the dock or the mini player shows
+//! while the service offers it (or, where it cannot, in the service's page, brought up for it).
 
 use crate::protocol::Track;
 use crate::svc::Svc;

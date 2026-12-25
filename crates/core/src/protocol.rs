@@ -3,6 +3,7 @@
 //! Every message arrives as JSON over wry's IPC with the sending document's URL. Ad iframes and
 //! other frames can reach the same channel, so the URL is checked before anything is parsed.
 
+use crate::layout::Rect;
 use crate::likes::{self, Match};
 use crate::lyrics;
 use crate::sleep::SleepSet;
@@ -42,6 +43,12 @@ pub enum PageMsg {
     AdHint(bool),
     /// The service itself offers to skip the ad now (its own Skip button is up).
     AdSkippable(bool),
+    /// Where that button is in the page's view (physical pixels), if a press there reaches it.
+    SkipSpot(Option<Rect>),
+    /// What that button says, in the site's language.
+    SkipLabel(String),
+    /// The button has the look it gets in a player, and has been drawn with it.
+    SkipReady,
     /// What the service's own home page shows (`v` counts the page's reads, to open one later).
     Picks { v: u32, items: Vec<Hit> },
     SignedIn(Option<bool>),
@@ -295,6 +302,9 @@ pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
         "userpause" => PageMsg::UserPause,
         "ad" => PageMsg::AdHint(data["active"].as_bool()?),
         "adskip" => PageMsg::AdSkippable(data["skippable"].as_bool()?),
+        "skipspot" => PageMsg::SkipSpot(if data.is_null() { None } else { Some(parse_rect(&data)?) }),
+        "skiplabel" => PageMsg::SkipLabel(data["text"].as_str()?.chars().filter(|c| !c.is_control()).take(24).collect()),
+        "skipready" => PageMsg::SkipReady,
         "picks" => PageMsg::Picks { v: u32::try_from(data["v"].as_u64()?).ok()?, items: parse_items(svc, &data["items"], MAX_PICKS)? },
         "account" => PageMsg::SignedIn(data["signedIn"].as_bool()),
         "theme" => PageMsg::Theme(data["applied"].as_bool()?),
@@ -356,7 +366,7 @@ pub enum FrameCmd {
     Next(Option<Svc>),
     Previous(Option<Svc>),
     Mute(Svc),
-    /// Duetport's own volume for a service, 0 to 1.
+    /// Duetport's own volume for a service, 0 to 2 (past 1 it is boosted).
     Volume { svc: Svc, v: f64 },
     Home(Svc),
     /// Switch a service on or off.
@@ -383,6 +393,9 @@ pub enum FrameCmd {
     /// A heart in the dock: like the song now playing in `svc` (its own service: that site's
     /// like button; another one: list its matches there). `q`: the user's own search text.
     Like { svc: Svc, q: Option<String> },
+    /// List matches in `svc` for a song shown in the app (Home's hearts, and the open list's other
+    /// services): `from` is the service it was listed or played in.
+    LikeSong { svc: Svc, from: Svc, title: String, artist: String, q: Option<String> },
     /// Like match `idx` of like list `id`.
     LikePick { id: u32, idx: u32 },
     LikeClose,
@@ -391,6 +404,10 @@ pub enum FrameCmd {
     Expand,
     /// From the mini player: start a window drag.
     Drag,
+    /// Where this player leaves room for the service's own Skip button (physical pixels).
+    SkipRoom(Option<Rect>),
+    /// The pointer comes to Skip ad in a player.
+    SkipReach,
     /// Open or close the queue panel.
     QueuePanel(bool),
     LyricsPanel(bool),
@@ -413,6 +430,12 @@ pub enum FrameCmd {
     UpdateResult(String),
     OpenUpdate,
     Quit,
+}
+
+/// A button's place: no bigger than a button is, and on a screen.
+fn parse_rect(v: &Value) -> Option<Rect> {
+    let n = |k: &str, lo: f64, hi: f64| v.get(k)?.as_f64().filter(|x| (lo..=hi).contains(x)).map(f64::round);
+    Some(Rect { x: n("x", 0.0, 20_000.0)? as i32, y: n("y", 0.0, 20_000.0)? as i32, w: n("w", 8.0, 900.0)? as u32, h: n("h", 8.0, 300.0)? as u32 })
 }
 
 pub fn parse_frame(body: &str) -> Option<FrameCmd> {
@@ -453,11 +476,23 @@ pub fn parse_frame(body: &str) -> Option<FrameCmd> {
             idx: u32::try_from(v.get("idx")?.as_u64()?).ok()?,
         },
         "like" => FrameCmd::Like { svc: svc()?, q: v.get("q").and_then(Value::as_str).and_then(search::clean_query) },
+        "likeSong" => FrameCmd::LikeSong {
+            svc: svc()?,
+            from: Svc::from_key(v.get("from")?.as_str()?)?,
+            title: Some(text(v.get("title")?)).filter(|t| !t.is_empty())?,
+            artist: text(&v["artist"]),
+            q: v.get("q").and_then(Value::as_str).and_then(search::clean_query),
+        },
         "likePick" => FrameCmd::LikePick { id: u32::try_from(v.get("id")?.as_u64()?).ok()?, idx: u32::try_from(v.get("idx")?.as_u64()?).ok()? },
         "likeClose" => FrameCmd::LikeClose,
         "mini" => FrameCmd::Mini(v.get("open")?.as_bool()?),
         "expand" => FrameCmd::Expand,
         "drag" => FrameCmd::Drag,
+        "skipReach" => FrameCmd::SkipReach,
+        "skipRoom" => FrameCmd::SkipRoom(match v.get("at")? {
+            Value::Null => None,
+            r => Some(parse_rect(r)?),
+        }),
         "queuePanel" => FrameCmd::QueuePanel(v.get("open")?.as_bool()?),
         "lyricsPanel" => FrameCmd::LyricsPanel(v.get("open")?.as_bool()?),
         "lyricJump" => FrameCmd::LyricJump { v: u32::try_from(v.get("v")?.as_u64()?).ok()?, i: usize::try_from(v.get("i")?.as_u64()?).ok()? },
@@ -713,6 +748,20 @@ mod tests {
     fn parses_skippable_ads_and_picks() {
         assert_eq!(parse_page(r#"{"svc":"ytm","type":"adskip","data":{"skippable":true}}"#).map(|x| x.1), Some(PageMsg::AdSkippable(true)));
         assert!(parse_page(r#"{"svc":"ytm","type":"adskip","data":{}}"#).is_none());
+        let at = Rect { x: 691, y: 429, w: 85, h: 36 };
+        assert_eq!(parse_page(r#"{"svc":"ytm","type":"skipspot","data":{"x":690.6,"y":429.3,"w":85.2,"h":36}}"#).map(|x| x.1), Some(PageMsg::SkipSpot(Some(at))));
+        assert_eq!(parse_page(r#"{"svc":"ytm","type":"skipspot","data":null}"#).map(|x| x.1), Some(PageMsg::SkipSpot(None)));
+        assert_eq!(parse_page(r#"{"svc":"ytm","type":"skiplabel","data":{"text":"Skip ads and much more than fits"}}"#).map(|x| x.1), Some(PageMsg::SkipLabel("Skip ads and much more t".into())));
+        assert!(parse_page(r#"{"svc":"ytm","type":"skiplabel","data":{}}"#).is_none());
+        assert_eq!(parse_page(r#"{"svc":"ytm","type":"skipready","data":{}}"#).map(|x| x.1), Some(PageMsg::SkipReady));
+        // The whole page, a sliver or a place off the page is no button.
+        for bad in [r#"{"x":0,"y":0,"w":1208,"h":712}"#, r#"{"x":5,"y":5,"w":85,"h":2}"#, r#"{"x":-40,"y":5,"w":85,"h":36}"#, "{}", "7"] {
+            assert!(parse_page(&format!(r#"{{"svc":"ytm","type":"skipspot","data":{bad}}}"#)).is_none(), "{bad}");
+        }
+        assert_eq!(parse_frame(r#"{"cmd":"skipRoom","at":{"x":691,"y":429,"w":85,"h":36}}"#), Some(FrameCmd::SkipRoom(Some(at))));
+        assert_eq!(parse_frame(r#"{"cmd":"skipRoom","at":null}"#), Some(FrameCmd::SkipRoom(None)));
+        assert_eq!(parse_frame(r#"{"cmd":"skipRoom"}"#), None);
+        assert_eq!(parse_frame(r#"{"cmd":"skipReach"}"#), Some(FrameCmd::SkipReach));
     }
 
     #[test]
@@ -843,6 +892,14 @@ mod tests {
         assert_eq!(parse_frame(r#"{"cmd":"like","svc":"spotify"}"#), Some(FrameCmd::Like { svc: Svc::Spotify, q: None }));
         assert_eq!(parse_frame(r#"{"cmd":"like","svc":"ytm","q":"  my   song "}"#), Some(FrameCmd::Like { svc: Svc::Ytm, q: Some("my song".into()) }));
         assert_eq!(parse_frame(r#"{"cmd":"like"}"#), None);
+        assert_eq!(
+            parse_frame(r#"{"cmd":"likeSong","svc":"spotify","from":"ytm","title":"Song","artist":"Band"}"#),
+            Some(FrameCmd::LikeSong { svc: Svc::Spotify, from: Svc::Ytm, title: "Song".into(), artist: "Band".into(), q: None })
+        );
+        assert!(parse_frame(r#"{"cmd":"likeSong","svc":"ytm","from":"ytm","title":"Song"}"#).is_some(), "no artist known");
+        for bad in [r#"{"cmd":"likeSong","svc":"ytm","title":"Song"}"#, r#"{"cmd":"likeSong","svc":"ytm","from":"ytm","title":""}"#, r#"{"cmd":"likeSong","from":"ytm","title":"Song"}"#] {
+            assert_eq!(parse_frame(bad), None, "{bad}");
+        }
         assert_eq!(parse_frame(r#"{"cmd":"likePick","id":3,"idx":1}"#), Some(FrameCmd::LikePick { id: 3, idx: 1 }));
         assert_eq!(parse_frame(r#"{"cmd":"likeClose"}"#), Some(FrameCmd::LikeClose));
     }

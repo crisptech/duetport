@@ -8,6 +8,7 @@ pub mod lyrics;
 pub mod paths;
 pub mod policy;
 pub mod popup;
+pub mod presence;
 pub mod protocol;
 pub mod queue;
 pub mod search;

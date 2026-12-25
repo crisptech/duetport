@@ -261,7 +261,8 @@
           const b = document.createElement('button');
           b.id = 'ad-skip';
           b.className = 'ytp-skip-ad-button';
-          b.textContent = 'Skip';
+          b.innerHTML = '<span>Skip</span><svg viewBox="0 0 24 24" width="24" height="24"><path fill="white" d="M3 4L18 12L3 20zM19 4h2v16h-2z"/></svg>';
+          b.style.opacity = '0.3'; // YouTube fades its own after a few seconds
           b.addEventListener('click', (e) => { if (skippable === 'strict' && !e.isTrusted) return; skipped++; end(); });
           $('now').appendChild(b);
         }, 1500);

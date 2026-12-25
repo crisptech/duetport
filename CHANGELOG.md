@@ -2,7 +2,19 @@
 
 All notable changes to Duetport are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.9.0 - 2026-12-25
+
+Discord status, a Skip ad that takes one press, and hearts on every song on Home.
+
+- Discord status (optional, off by default): your Discord profile shows "Listening to Duetport" with the song playing, its artist, album, cover, progress and which service it plays on. Turn it on in Settings; it needs the Discord app running on this PC. It goes away 5 seconds after you pause, at once when an ad starts, and when you quit Duetport. Settings says whether Discord was found, and Duetport picks it up again by itself when Discord restarts.
+- **Skip ad now takes one press, from anywhere.** When YouTube offers its Skip button, that button itself appears in the dock (or in the mini player while the main window is hidden or behind another one), whatever you are looking at. Press it and the ad is over; you stay where you are. With the YouTube Music page on screen, its button moves into the dock the moment your pointer reaches Skip ad there; the page holds still until you have pressed or moved away, and the ad plays on. In the dock and the mini player it looks like Duetport's own button, not like a cutout of the ad. Before, Skip ad only brought up the YouTube Music page, and with that page already on screen it seemed to do nothing: YouTube takes a skip only from a press on its own button.
+- **Like songs from Home.** Every song on Home (Jump back in, Your listening, the services' picks) and in the search results has a heart when you point at it. It lists the matches on the song's own service, and buttons at the top of the list switch to any other service you have on.
+- **Like as many matches as you want.** The list a heart opens stays open after a like, so you can like all 5 songs, also in quick clicks one after another. It closes when you click outside it, press Esc or its X. Before, it closed by itself after the first like. A like the service did not take says "Try again" on its row.
+- Fixed: on a busy PC, a service you were not looking at could take many seconds to answer a search, or not answer at all. Windows gave hidden pages the lowest priority; they now keep the normal one. In a test with the CPU kept busy, 48 of 48 searches were answered in time, against 25 of 48 before.
+- Fixed: a volume above 100% was shown but not used after Duetport started again, or after a service's page loaded again, until you moved the slider.
+- The licenses of the code built into Duetport now come with it, in `THIRD-PARTY.md` next to the program.
+
+143 unit tests and 247 built-in self-test checks pass (0.8.0: 134 and 199). Against 0.8.0 (median of 10 interleaved runs on the built-in test pages, all three services on): 359 MB private memory (356), idle CPU the same (0.21% against 0.20%), window ready in 0.84 s (0.82). With Discord status on, memory and idle CPU stay the same. Installer 2.03 MB (1.98).
 
 ## 0.8.0 - 2026-12-21
 

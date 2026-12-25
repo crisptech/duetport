@@ -6,12 +6,16 @@ use crate::{
     UserEvent, assets,
     log::{log, redact},
 };
-use duetport_core::{ServiceConfig, protocol};
+use duetport_core::{ServiceConfig, layout::Rect as PageRect, protocol};
 use std::time::Instant;
 use tao::{event_loop::EventLoopProxy, window::Window};
 use webview2_com::{
     Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_WEB_ERROR_STATUS, ICoreWebView2_8, ICoreWebView2Environment, ICoreWebView2NewWindowRequestedEventArgs3},
     NavigationCompletedEventHandler, NewWindowRequestedEventHandler, take_pwstr,
+};
+use windows::Win32::{
+    Foundation::RECT,
+    UI::WindowsAndMessaging::{HWND_TOP, SWP_NOACTIVATE, SetWindowPos},
 };
 use windows_core::{Interface, PWSTR};
 use wry::{
@@ -176,6 +180,25 @@ pub fn is_visible(v: &WebView) -> Option<bool> {
     let mut b = Default::default();
     unsafe { v.controller().IsVisible(&mut b).ok()? };
     Some(b.as_bool())
+}
+
+/// The size the page itself has, however much of it shows.
+pub fn page_size(v: &WebView) -> Option<(u32, u32)> {
+    let mut b = RECT::default();
+    unsafe { v.controller().Bounds(&mut b).ok()? };
+    Some(((b.right - b.left) as u32, (b.bottom - b.top) as u32))
+}
+
+/// Shows only `part` of a page, at `at` in the window its view is in: the page keeps its size, its
+/// view is cut down to that part, and nothing else of it can be seen or pressed.
+pub fn show_part(v: &WebView, page: PageRect, part: PageRect, at: PageRect) {
+    let (l, t) = (-part.x, -part.y);
+    unsafe {
+        let _ = v.controller().SetBounds(RECT { left: l, top: t, right: l + page.w as i32, bottom: t + page.h as i32 });
+        let _ = SetWindowPos(v.hwnd(), Some(HWND_TOP), at.x, at.y, part.w as i32, part.h as i32, SWP_NOACTIVATE);
+    }
+    let _ = v.set_visible(true);
+    notify_moved(v);
 }
 
 /// wry only forwards parent-window moves to WebView2 for top-level views, not child views.

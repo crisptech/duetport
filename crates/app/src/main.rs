@@ -4,8 +4,11 @@
 
 mod app;
 mod assets;
+mod discord;
+mod fake_discord;
 mod log;
 mod selftest;
+mod skip;
 mod smtc;
 mod toast;
 mod tray;
@@ -43,7 +46,11 @@ pub enum UserEvent {
     Menu(tray_icon::menu::MenuId),
     TrayClick,
     Tick,
+    /// While the pointer is at Skip ad: time to look where it is.
+    SkipPoll,
     Script { key: String, value: String },
+    /// The link to the Discord app changed (which of its threads says so, and what to).
+    Discord(u32, discord::Link),
     /// The song pop-up was clicked.
     ToastClick,
 }
@@ -278,6 +285,8 @@ fn main() {
         media_started: Default::default(),
         skip_pressed: None,
         skip_return: None,
+        skip_pointed: None,
+        skip: Default::default(),
         likes: Default::default(),
         queue,
         queue_path,
@@ -287,7 +296,10 @@ fn main() {
         popup: Default::default(),
         toaster: toast::Toaster::new(&data, proxy.clone()),
         queue_started_ms: None,
+        presence: Default::default(),
+        discord: discord::Discord::new(proxy.clone(), args.fixture),
     };
+    app.discord.set_on(app.settings.discord);
     for svc in Svc::ALL {
         if app.settings.is_on(svc) {
             app.load_service(svc);
@@ -351,6 +363,12 @@ fn main() {
                     }
                 }
                 UserEvent::TrayClick | UserEvent::ToastClick => app.show_main(),
+                UserEvent::Discord(turn, link) => {
+                    if app.discord.report(turn, link) {
+                        app.push_state();
+                    }
+                }
+                UserEvent::SkipPoll => app.on_skip_poll(),
                 UserEvent::Tick => {
                     app.tick();
                     if let Some(st) = &mut selftest

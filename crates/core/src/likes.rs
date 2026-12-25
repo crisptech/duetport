@@ -2,7 +2,8 @@
 //!
 //! The heart of the service that plays the song presses that site's own like button. The heart
 //! of another service looks the song up there (the site's own search, in place) and lists its
-//! top song matches; the user picks one and that site's own like button for it is pressed.
+//! top song matches; the user picks any of them, one after another, and that site's own like button
+//! for each is pressed. The list stays open until the user closes it.
 //! Nothing is liked without the user's click, and a like is never undone from here (Spotify's
 //! button on a liked song opens its "Add to playlist" dialog instead of unliking).
 
@@ -49,6 +50,8 @@ pub enum Status {
 pub struct Finder {
     /// The service to like the song in.
     pub svc: Svc,
+    /// The service it plays or is listed in.
+    pub from: Svc,
     pub id: u32,
     pub query: String,
     /// The song it is for (`track_key`), and how it is shown.
@@ -57,6 +60,12 @@ pub struct Finder {
     pub artist: String,
     pub status: Status,
     pub matches: Vec<Match>,
+    /// Picked while another like was still being saved: pressed next, in this order.
+    pub waiting: Vec<u32>,
+    /// The site did not take these; each can be tried again.
+    pub failed: Vec<u32>,
+    /// The page's list is complete (or as complete as it gets).
+    settled: bool,
     started_ms: u64,
     saving_ms: u64,
 }
@@ -162,6 +171,7 @@ impl Likes {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.finder = Some(Finder {
             svc,
+            from,
             id: self.next_id,
             query: query.clone(),
             key: track_key(title, artist),
@@ -169,6 +179,9 @@ impl Likes {
             artist: artist.to_string(),
             status: Status::Searching,
             matches: Vec::new(),
+            waiting: Vec::new(),
+            failed: Vec::new(),
+            settled: false,
             started_ms: now_ms,
             saving_ms: 0,
         });
@@ -177,7 +190,7 @@ impl Likes {
 
     /// The open list is still searching (the host keeps polling its page).
     pub fn searching(&self) -> Option<Svc> {
-        self.finder.as_ref().filter(|f| matches!(f.status, Status::Searching | Status::Partial)).map(|f| f.svc)
+        self.finder.as_ref().filter(|f| !f.settled && !matches!(f.status, Status::Failed(_))).map(|f| f.svc)
     }
 
     /// A like button was pressed and the page has not said yet whether it took (the host asks).
@@ -188,9 +201,23 @@ impl Likes {
     /// The page's matches for search `id`. Returns whether they were taken.
     pub fn answer(&mut self, svc: Svc, id: u32, outcome: Result<Vec<Match>, String>, done: bool) -> bool {
         let Some(f) = self.finder.as_mut().filter(|f| f.svc == svc && f.id == id) else { return false };
-        if !matches!(f.status, Status::Searching | Status::Partial | Status::Ready) {
+        if matches!(f.status, Status::Saving(_) | Status::Saved(_) | Status::SaveFailed(_)) {
+            // Songs were picked already: later rows are added, the ones on show stay where they are.
+            f.settled |= done;
+            let Ok(mut m) = outcome else { return false };
+            m.truncate(MAX_MATCHES);
+            let same = |a: &Match, b: &Match| (a.idx, &a.title, &a.subtitle) == (b.idx, &b.title, &b.subtitle);
+            if m.len() <= f.matches.len() || !f.matches.iter().zip(&m).all(|(a, b)| same(a, b)) {
+                return false;
+            }
+            m.iter_mut().zip(&f.matches).for_each(|(new, old)| new.liked |= old.liked);
+            f.matches = m;
+            return true;
+        }
+        if matches!(f.status, Status::Failed(_)) {
             return false;
         }
+        f.settled = done;
         match outcome {
             Ok(mut m) => {
                 if !done && m.is_empty() {
@@ -207,10 +234,18 @@ impl Likes {
     }
 
     /// The user picked match `idx` of list `id`: returns the service and the match to press the
-    /// like button of, unless it is liked already (then it simply counts as saved).
+    /// like button of. Not when it is liked already (it simply counts as saved), nor while another
+    /// like is being saved (it waits its turn, see `next_waiting`).
     pub fn pick(&mut self, id: u32, idx: u32, now_ms: u64) -> Option<(Svc, Match)> {
-        let f = self.finder.as_mut().filter(|f| f.id == id && matches!(f.status, Status::Ready | Status::Partial | Status::SaveFailed(_)))?;
+        let f = self.finder.as_mut().filter(|f| f.id == id && !matches!(f.status, Status::Searching | Status::Failed(_)))?;
         let m = f.matches.iter().find(|m| m.idx == idx)?.clone();
+        if let Status::Saving(now) = f.status {
+            if now != idx && !m.liked && !f.waiting.contains(&idx) {
+                f.waiting.push(idx);
+            }
+            return None;
+        }
+        f.failed.retain(|i| *i != idx);
         if m.liked {
             f.status = Status::Saved(idx);
             let (svc, key) = (f.svc, f.key.clone());
@@ -220,6 +255,13 @@ impl Likes {
         f.status = Status::Saving(idx);
         f.saving_ms = now_ms;
         Some((f.svc, m))
+    }
+
+    /// The next song picked while another like was being saved, once that one is done.
+    pub fn next_waiting(&mut self, now_ms: u64) -> Option<(Svc, u32, Match)> {
+        let f = self.finder.as_mut().filter(|f| !f.waiting.is_empty() && !matches!(f.status, Status::Saving(_)))?;
+        let (id, idx) = (f.id, f.waiting.remove(0));
+        self.pick(id, idx, now_ms).map(|(svc, m)| (svc, id, m))
     }
 
     /// The page says whether the like for match `idx` took.
@@ -233,6 +275,7 @@ impl Likes {
             let (svc, key) = (f.svc, f.key.clone());
             self.remember(svc, key);
         } else {
+            f.failed.push(idx);
             f.status = Status::SaveFailed(idx);
         }
         true
@@ -264,12 +307,14 @@ impl Likes {
             if now_ms.saturating_sub(f.saving_ms) < SAVE_TIMEOUT_MS {
                 return false;
             }
+            f.failed.push(i);
             f.status = Status::SaveFailed(i);
             return true;
         }
         if now_ms.saturating_sub(f.started_ms) < TIMEOUT_MS {
             return false;
         }
+        f.settled = true;
         match f.status {
             Status::Searching => f.status = Status::Failed("No answer from the page".into()),
             Status::Partial => f.status = Status::Ready,
@@ -293,6 +338,7 @@ impl Likes {
             };
             json!({
                 "svc": f.svc.key(),
+                "from": f.from.key(),
                 "id": f.id,
                 "query": f.query,
                 "title": f.title,
@@ -300,6 +346,8 @@ impl Likes {
                 "status": status,
                 "error": match &f.status { Status::Failed(e) => Some(e.as_str()), _ => None },
                 "idx": idx,
+                "waiting": f.waiting,
+                "failed": f.failed,
                 "matches": f.matches.iter().map(|m| json!({
                     "title": m.title, "subtitle": m.subtitle, "art": m.art, "explicit": m.explicit, "liked": m.liked, "idx": m.idx,
                 })).collect::<Vec<_>>(),
@@ -365,6 +413,47 @@ mod tests {
         assert_eq!(j["saved"]["spotify"], true);
         assert_eq!(j["finder"]["status"], "saved");
         assert_eq!(j["finder"]["matches"][2]["liked"], true);
+    }
+
+    #[test]
+    fn every_match_can_be_liked_from_one_list() {
+        let mut l = Likes::default();
+        let (id, _) = l.start(Svc::Spotify, Svc::Ytm, "Song", "Band", None, 0).unwrap();
+        l.answer(Svc::Spotify, id, Ok((0..5).map(|i| m(i, false)).collect()), true);
+        // Five quick clicks: one is pressed, the others wait their turn.
+        assert_eq!(l.pick(id, 0, 0).unwrap().1.idx, 0);
+        for i in [2, 1, 1, 0, 4, 3] {
+            assert!(l.pick(id, i, 0).is_none(), "one press at a time");
+        }
+        assert_eq!(l.finder.as_ref().unwrap().waiting, [2, 1, 4, 3], "each once, in the order clicked");
+        assert!(l.next_waiting(0).is_none(), "not while one is being saved");
+        for (done, next) in [(0, 2), (2, 1), (1, 4), (4, 3)] {
+            assert!(l.saved(Svc::Spotify, id, done, done != 1), "match 1 does not take");
+            let (svc, list, hit) = l.next_waiting(5).unwrap();
+            assert_eq!((svc, list, hit.idx), (Svc::Spotify, id, next));
+        }
+        assert!(l.saved(Svc::Spotify, id, 3, true));
+        assert!(l.next_waiting(5).is_none());
+        let f = l.finder.as_ref().expect("the list stays open");
+        assert_eq!(f.matches.iter().map(|m| m.liked).collect::<Vec<_>>(), [true, false, true, true, true]);
+        assert_eq!(l.to_json(None)["finder"]["failed"], json!([1]));
+        assert!(l.pick(id, 1, 9).is_some(), "the one that failed can be tried again");
+        assert!(l.finder.as_ref().unwrap().failed.is_empty());
+    }
+
+    #[test]
+    fn rows_that_come_after_a_pick_are_added_and_the_old_ones_stay() {
+        let mut l = Likes::default();
+        let (id, _) = l.start(Svc::Spotify, Svc::Ytm, "Song", "Band", None, 0).unwrap();
+        l.answer(Svc::Spotify, id, Ok(vec![m(0, false), m(1, false)]), false);
+        l.pick(id, 1, 0).unwrap();
+        assert_eq!(l.searching(), Some(Svc::Spotify), "its page is still asked for the rest");
+        l.saved(Svc::Spotify, id, 1, true);
+        assert!(!l.answer(Svc::Spotify, id, Ok(vec![m(0, false), m(7, false), m(2, false)]), false), "another order: the user's rows do not move");
+        assert!(l.answer(Svc::Spotify, id, Ok((0..4).map(|i| m(i, false)).collect()), true));
+        let f = l.finder.as_ref().unwrap();
+        assert_eq!((f.matches.len(), f.matches[1].liked, f.status.clone()), (4, true, Status::Saved(1)), "and a liked one stays liked");
+        assert_eq!(l.searching(), None);
     }
 
     #[test]

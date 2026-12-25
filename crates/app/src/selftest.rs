@@ -6,6 +6,7 @@
 use crate::{
     UserEvent,
     app::App,
+    discord::Link, fake_discord,
     log::log,
     tray::TrayAction,
     views, winutil,
@@ -22,6 +23,8 @@ use duetport_core::{
 use serde_json::json;
 use std::{collections::HashMap, path::PathBuf, time::Instant};
 use tao::{event_loop::EventLoopWindowTarget, platform::windows::WindowExtWindows};
+use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_PROCESS_KIND_RENDERER, ICoreWebView2Environment8};
+use windows_core::Interface;
 
 type Ev<'a> = &'a EventLoopWindowTarget<UserEvent>;
 
@@ -29,6 +32,7 @@ type Ev<'a> = &'a EventLoopWindowTarget<UserEvent>;
 pub struct Ctx {
     scripts: HashMap<String, String>,
     stash: HashMap<&'static str, String>,
+    discord: Option<fake_discord::Fake>,
 }
 
 struct Step {
@@ -73,6 +77,115 @@ fn fixture_skippable_ad(app: &App, s: Svc, secs: u32) {
 fn fixture_strict_ad(app: &App, s: Svc, secs: u32) {
     let _ = view_of(app, s).evaluate_script(&format!("window.__fixture && window.__fixture.ad({secs}, 'strict')"));
 }
+
+/// Presses the left mouse button at a point of one of our windows (physical pixels), on whatever
+/// window lies on top there, the way a real press finds it. Test pages only. Returns whether that
+/// was this service's page.
+fn press_at(a: &App, top: isize, x: i32, y: i32, s: Svc) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+    mouse_at(a, top, x, y, s, &[(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)])
+}
+
+/// Sends these mouse messages to whatever window lies on top at that point.
+fn mouse_at(a: &App, top: isize, x: i32, y: i32, s: Svc, what: &[(u32, usize)]) -> bool {
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, POINT, WPARAM},
+        Graphics::Gdi::MapWindowPoints,
+        UI::WindowsAndMessaging::{CWP_SKIPINVISIBLE, ChildWindowFromPointEx, IsChild, PostMessageW},
+    };
+    if !a.fixture {
+        return false;
+    }
+    unsafe {
+        let mut h = HWND(top as *mut core::ffi::c_void);
+        let mut p = POINT { x, y };
+        loop {
+            let c = ChildWindowFromPointEx(h, p, CWP_SKIPINVISIBLE);
+            if c.is_invalid() || c == h {
+                break;
+            }
+            MapWindowPoints(Some(h), Some(c), std::slice::from_mut(&mut p));
+            h = c;
+        }
+        let at = LPARAM(((p.y << 16) | (p.x & 0xffff)) as isize);
+        for &(m, w) in what {
+            let _ = PostMessageW(Some(h), m, WPARAM(w), at);
+        }
+        a.view(s).is_some_and(|v| IsChild(wry::WebViewExtWindows::hwnd(v), h).as_bool())
+    }
+}
+
+/// The middle of Skip ad in the player that has it now, and that player's window.
+fn skip_middle(a: &App) -> Option<(isize, i32, i32)> {
+    a.skip_room().map(|(top, r)| (top, r.x + r.w as i32 / 2, r.y + r.h as i32 / 2))
+}
+
+/// The user's pointer comes to Skip ad in the player.
+fn pointer_to_skip(a: &App) {
+    use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
+    if let Some((top, x, y)) = skip_middle(a) {
+        a.skip.pointer.set(Some(Some((x, y))));
+        // Two moves: the first one after a window came or went only tells the page the pointer is in it.
+        mouse_at(a, top, x - 3, y, Svc::Ytm, &[(WM_MOUSEMOVE, 0)]);
+        mouse_at(a, top, x, y, Svc::Ytm, &[(WM_MOUSEMOVE, 0)]);
+    }
+}
+
+/// What the player shows where Skip ad is, as text to keep for `looks_same`.
+fn skip_looks(a: &App) -> String {
+    let Some((top, r)) = a.skip_room() else { return String::new() };
+    let Some(shot) = winutil::Shot::of(top) else { return String::new() };
+    (0..r.h as i32 * r.w as i32 / 4).map(|i| shot.at(r.x + i % (r.w as i32 / 2) * 2, r.y + i / (r.w as i32 / 2) * 2).to_string()).collect::<Vec<_>>().join(",")
+}
+
+/// The site's button looks just like the player's own did there: 95 of 100 points, give or take what
+/// smoothing the letters does, and it is a pill of the player's yellow.
+fn looks_same(a: &App, before: &str) -> Result<(), String> {
+    let parse = |s: &str| s.split(',').filter_map(|x| x.parse::<u32>().ok()).collect::<Vec<_>>();
+    let (was, now) = (parse(before), parse(&skip_looks(a)));
+    let near = |a: u32, b: u32| [0, 8, 16].iter().all(|s| ((a >> s) & 0xff).abs_diff((b >> s) & 0xff) <= 24);
+    let same = was.iter().zip(&now).filter(|(a, b)| near(**a, **b)).count();
+    let yellow = now.iter().filter(|c| near(**c, 0x7acfff)).count();
+    ok_if(!was.is_empty() && was.len() == now.len() && same * 100 >= was.len() * 95 && yellow * 100 >= was.len() * 55, || format!("{same} of {} points as before, {yellow} yellow", was.len()))
+}
+
+/// The page is whole and in its own place in the main window, with nothing standing in for it.
+fn page_in_place(a: &App, s: Svc) -> Result<(), String> {
+    let c = a.content();
+    let b = view_of(a, s).bounds().ok().map(|b| (b.position.to_physical::<i32>(1.0), b.size.to_physical::<u32>(1.0)));
+    let there = b.is_some_and(|(p, z)| (p.x, p.y, z.width, z.height) == (c.x, c.y, c.w, c.h));
+    ok_if(there && in_main(a, s) && visible(a) == only(s) && a.skip.shown.get().is_none() && a.skip.still.borrow().is_none(), || {
+        format!("{b:?} want {c:?}, {:?}, picture {}", visible(a), a.skip.still.borrow().is_some())
+    })
+}
+
+/// A picture stands where the page was, and that is what the window shows there. It is not of one color.
+fn picture_there(a: &App) -> Result<(), String> {
+    let still = a.skip.still.borrow();
+    let still = still.as_ref().ok_or("no picture")?;
+    let seen = still.seen(a.main_hwnd());
+    ok_if(still.part == a.content() && seen.is_some_and(|(same, colors)| same >= 396 && colors > 3), || format!("picture for {:?}, page {:?}, [points of 400 as in it, colors] {seen:?}", still.part, a.content()))
+}
+
+/// The site's own Skip button is on show in this player, whole and in its right place, and the page
+/// behind it still has the size it has on screen.
+fn skip_in(a: &App, s: Svc, place: crate::skip::Place) -> Result<crate::skip::Shown, String> {
+    let w = a.skip.shown.get().ok_or("no Skip button in a player")?;
+    ok_if(w.svc == s && w.place == place && a.skip.ready.get() && (w.at.w, w.at.h) == (w.spot.w, w.spot.h) && views::is_visible(view_of(a, s)) == Some(true), || format!("{w:?}"))?;
+    let (page, b) = (a.content(), views::page_size(view_of(a, s)));
+    ok_if(b == Some((page.w, page.h)), || format!("the page is {b:?}, want {page:?}"))?;
+    Ok(w)
+}
+
+/// This service's page is in the main window.
+fn in_main(a: &App, s: Svc) -> bool {
+    a.view(s).is_some_and(|v| unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(wry::WebViewExtWindows::hwnd(v)) }.is_ok_and(|p| p.0 as isize == a.window.hwnd()))
+}
+
+/// The stand-in page counts presses that reach its player instead of the Skip button.
+const STRAY_START: &str = "(function(){window.__stray=0;window.__skips=window.__fixture.state().skipped;if(!window.__strayOn){window.__strayOn=1;document.addEventListener('mousedown',function(e){if(!e.target.closest('#ad-skip'))window.__stray++})}window.__fixture.ad(20,'strict')})()";
+/// [ads skipped by a real press, presses beside the button, playing].
+const STRAY_PROBE: &str = "[window.__fixture.state().skipped-window.__skips,window.__stray,!window.__fixture.state().paused]";
 
 /// The pick from a service's home with this title: (read id, idx).
 fn pick_of(app: &App, s: Svc, title: &str) -> Option<(u32, u32)> {
@@ -170,10 +283,43 @@ document.querySelectorAll('.picks[data-picks=ytm] .tile').length, document.query
 const DECKS_PROBE: &str = "Array.prototype.slice.call(document.querySelectorAll('.deck'),0,2).map( function(d){return [d.querySelector('.deck-title').textContent, d.classList.contains('playing')]})";
 /// The dock's Skip ad button is showing.
 const SKIP_PROBE: &str = "!document.getElementById('skip-ad').hidden";
+/// Duetport's ring in the service page: is it drawn around the site's own Skip button?
+const SKIP_SPOT_PROBE: &str = "(function(){var h=Array.prototype.find.call(document.documentElement.children,function(e){return e.style.getPropertyValue('z-index')==='2147483646'});\
+if(!h||h.style.getPropertyValue('display')!=='block')return 'no ring';var b=document.getElementById('ad-skip');if(!b)return 'ring but no button';var r=h.getBoundingClientRect(),q=b.getBoundingClientRect();\
+return r.left<=q.left&&r.top<=q.top&&r.right>=q.right&&r.bottom>=q.bottom&&r.width-q.width<30?'around it':'ring elsewhere'})()";
+/// For each page process of this copy: does it run at normal priority?
+fn page_priorities(a: &App) -> Vec<Option<bool>> {
+    let list = || -> windows_core::Result<Vec<Option<bool>>> {
+        unsafe {
+            let all = a.env.cast::<ICoreWebView2Environment8>()?.GetProcessInfos()?;
+            let mut n = 0;
+            all.Count(&mut n)?;
+            let mut out = vec![];
+            for i in 0..n {
+                let p = all.GetValueAtIndex(i)?;
+                let (mut kind, mut pid) = (Default::default(), 0);
+                p.Kind(&mut kind)?;
+                p.ProcessId(&mut pid)?;
+                if kind == COREWEBVIEW2_PROCESS_KIND_RENDERER {
+                    out.push(winutil::normal_priority(pid as u32));
+                }
+            }
+            Ok(out)
+        }
+    };
+    list().unwrap_or_default()
+}
+
 /// How many boxes on Home scroll (should be one: the page itself), with results showing.
 const SCROLL_PROBE: &str = "[Array.prototype.filter.call(document.querySelectorAll('#home, #home *'), function(e){var o=getComputedStyle(e).overflowY;return o==='auto'||o==='scroll'}).length, !document.getElementById('results').hidden]";
 /// The player dock's zone height in CSS pixels.
 const DOCK_PROBE: &str = "Math.round(document.getElementById('bar').getBoundingClientRect().height)";
+/// Songs and their hearts: Jump back in, Your listening's songs, picks that are songs.
+const ROW_HEARTS_PROBE: &str = "(function(){var n=function(q){return document.querySelectorAll(q).length};return [[n('#recent .chip'),n('#recent .rowheart')],[n('#st-songs button.go:not(.by)'),n('#st-songs .rowheart')],[Array.prototype.filter.call(document.querySelectorAll('.tile'),function(t){return t.title.indexOf('Play ')===0}).length,n('.tiles .rowheart')]]})()";
+/// Jump back in rows, and how many of their small buttons stick out of the row or touch another.
+const ROW_FIT_PROBE: &str = "(function(){var bad=0,rows=document.querySelectorAll('#recent .cell');rows.forEach(function(c){var o=c.getBoundingClientRect(),b=[].map.call(c.querySelectorAll('.rowheart,.swap'),function(x){return x.getBoundingClientRect()});b.forEach(function(r,i){if(r.left<o.left||r.right>o.right||r.top<o.top||r.bottom>o.bottom)bad++;for(var j=i+1;j<b.length;j++)if(r.right>b[j].left&&b[j].right>r.left&&r.bottom>b[j].top&&b[j].bottom>r.top)bad++})});return [rows.length,bad]})()";
+/// The like list's service buttons, the one it is on marked.
+const LP_TABS_PROBE: &str = "Array.prototype.filter.call(document.querySelectorAll('#lp-tabs button'),function(b){return !b.hidden}).map(function(b){return b.dataset.svc+(b.getAttribute('aria-pressed')==='true'?'*':'')}).join()";
 /// Jump back in rows, and each service's share of listening time as shown.
 const RECENT_PROBE: &str = "[document.querySelectorAll('#recent .chip').length, document.getElementById('st-ytm').textContent !== '0%', document.getElementById('st-spotify').textContent !== '0%']";
 /// The stand-in's audio after the site sets 50%: [site %, played per mille, our level %].
@@ -182,6 +328,8 @@ const VOLUME_PROBE: &str = "(function(){var a=document.querySelector('#player au
 const BOOST_PROBE: &str = "(function(){var a=document.querySelector('#player audio'),s=window.__duetport.sound(a);return [Math.round(s.played*1000),Math.round(s.level*100),s.boost.join(),s.limited,s.routed,!a.paused]})()";
 /// Our boost's audio context and the stand-in's audio: [context state, playing].
 const BOOST_CTX_PROBE: &str = "(function(){var a=document.querySelector('#player audio');return [window.__duetport.sound(a).ctx,!a.paused]})()";
+/// The level a page runs at, in percent, once it is a new document (`__old` marks the one before).
+const RELOADED_LEVEL_PROBE: &str = "window.__old||!window.__duetport?-1:Math.round(window.__duetport.sound(null).level*100)";
 /// The dock's volume sliders.
 const VOLUME_UI_PROBE: &str = "['ytm','spotify'].map(function(k){return document.querySelector('.vol[data-svc='+k+'] input').value})";
 /// The stand-in's audio position, in seconds.
@@ -202,6 +350,8 @@ const SPOTIFY_PAGE_PROBE: &str = "window.__fixture.state().page";
 const HEARTS_PROBE: &str = "(function(){var h=document.getElementById('hearts');return [!h.hidden].concat(['ytm','spotify'].map(function(k){return document.querySelector('.heart[data-svc='+k+']').classList.contains('liked')}))})()";
 /// [like list showing, its rows, the dimmed backdrop showing].
 const LIKE_LIST_PROBE: &str = "[!document.getElementById('like-pick').hidden, document.querySelectorAll('#lp-list .lp-row').length, !document.getElementById('scrim').hidden]";
+/// [like list hidden, what its rows' buttons say, rows switched off].
+const LIKE_ROWS_PROBE: &str = "(function(){var r=Array.prototype.slice.call(document.querySelectorAll('#lp-list .lp-row'));return [document.getElementById('like-pick').hidden,r.map(function(x){return x.querySelector('.lp-state').textContent}).join(),r.filter(function(x){return x.disabled}).length]})()";
 /// A stand-in's liked songs and how often its "Add to playlist" dialog was opened.
 const FIXTURE_LIKES_PROBE: &str = "[window.__fixture.state().liked, window.__fixture.state().dialogs]";
 
@@ -232,9 +382,8 @@ fn like_status(a: &App) -> Option<LikeStatus> {
     a.likes.finder.as_ref().map(|f| f.status.clone())
 }
 
-/// The list says saved, or it already closed itself after saving (it does 1.8 s later).
 fn like_saved(a: &App) -> bool {
-    matches!(like_status(a), Some(LikeStatus::Saved(_))) || (a.likes.finder.is_none() && a.likes.saved_for(Svc::Spotify, &playing_key(a)))
+    matches!(like_status(a), Some(LikeStatus::Saved(_)))
 }
 
 fn playing_key(a: &App) -> String {
@@ -310,6 +459,17 @@ fn steps() -> Vec<Step> {
                 ok_if(a.frame_ready && a.player.get(Svc::Ytm).loaded && a.player.get(Svc::Spotify).loaded, || {
                     format!("frame={} ytm={} spotify={}", a.frame_ready, a.player.get(Svc::Ytm).loaded, a.player.get(Svc::Spotify).loaded)
                 })
+            },
+        },
+        Step {
+            name: "the hidden service pages keep normal priority, so a busy PC does not stall them",
+            timeout_ms: 6_000,
+            action: nothing,
+            // Chromium lowers a hidden page about a second after it is hidden.
+            check: |a, _, ms| {
+                ok_if(ms >= 3_000, || "waiting".into())?;
+                let p = page_priorities(a);
+                ok_if(on_home(a) && p.len() > Svc::COUNT && p.iter().all(|n| *n == Some(true)), || format!("home={} normal={p:?}", on_home(a)))
             },
         },
         Step {
@@ -724,7 +884,7 @@ fn steps() -> Vec<Step> {
                 a.handle(FrameCmd::HomePanel(true), false, t);
                 fixture_strict_ad(a, Svc::Ytm, 8);
             },
-            check: |a, _, _| ok_if(on_home(a) && a.player.can_skip_ad(Svc::Ytm), || format!("home={} skippable={}", on_home(a), a.player.can_skip_ad(Svc::Ytm))),
+            check: |a, _, _| ok_if(a.search.open && a.player.can_skip_ad(Svc::Ytm), || format!("home={} skippable={}", a.search.open, a.player.can_skip_ad(Svc::Ytm))),
         },
         Step {
             name: "Skip ad then brings YouTube Music's page up so its own Skip button can be pressed",
@@ -743,9 +903,146 @@ fn steps() -> Vec<Step> {
             check: |a, _, _| ok_if(!a.player.in_ad(Svc::Ytm) && on_home(a), || format!("in_ad={} home={}", a.player.in_ad(Svc::Ytm), on_home(a))),
         },
         Step {
+            name: "the same kind of ad with YouTube Music's page on screen",
+            timeout_ms: 6_000,
+            action: |a, t, c| {
+                c.scripts.remove("skipSpot");
+                c.scripts.remove("skipDock");
+                a.handle(FrameCmd::HomePanel(false), false, t);
+                a.handle(FrameCmd::Show(Svc::Ytm), false, t);
+                fixture_strict_ad(a, Svc::Ytm, 9);
+            },
+            check: |a, _, _| ok_if(visible(a) == only(Svc::Ytm) && a.player.can_skip_ad(Svc::Ytm), || format!("{:?} skippable={}", visible(a), a.player.can_skip_ad(Svc::Ytm))),
+        },
+        Step {
+            name: "Skip ad pressed over and over there: YouTube's own button is ringed within 1.5 s, and the dock does not send the user there",
+            timeout_ms: 1_500,
+            action: nothing,
+            check: |a, c, _| {
+                // Five presses a second, on the real button in the dock.
+                let _ = a.frame.evaluate_script("document.getElementById('skip-ad').click()");
+                eval_into(view_of(a, Svc::Ytm), a, "skipSpot", SKIP_SPOT_PROBE);
+                eval_into(&a.frame, a, "skipDock", "document.getElementById('skip-ad').textContent.trim()");
+                let got = |k: &str| c.scripts.get(k).cloned().unwrap_or_default();
+                ok_if(a.player.in_ad(Svc::Ytm) && got("skipSpot") == "\"around it\"" && got("skipDock") == "\"Skip\"", || format!("ring {} dock {}", got("skipSpot"), got("skipDock")))
+            },
+        },
+        Step {
+            name: "the ad over, the ring is gone and the page stays",
+            timeout_ms: 10_000,
+            action: nothing,
+            check: |a, c, _| {
+                eval_into(view_of(a, Svc::Ytm), a, "skipSpot", SKIP_SPOT_PROBE);
+                let got = c.scripts.get("skipSpot").cloned().unwrap_or_default();
+                ok_if(!a.player.in_ad(Svc::Ytm) && visible(a) == only(Svc::Ytm) && got == "\"no ring\"", || format!("in_ad={} {got}", a.player.in_ad(Svc::Ytm)))
+            },
+        },
+        Step {
+            name: "from Home: YouTube Music's own Skip button is in the dock, and Home stays",
+            timeout_ms: 6_000,
+            action: |a, t, c| {
+                c.scripts.remove("stray");
+                a.handle(FrameCmd::HomePanel(true), false, t);
+                let _ = view_of(a, Svc::Ytm).evaluate_script(STRAY_START);
+            },
+            check: |a, _, _| {
+                skip_in(a, Svc::Ytm, crate::skip::Place::Dock)?;
+                ok_if(a.search.open && a.player.in_ad(Svc::Ytm), || format!("home={}", a.search.open))
+            },
+        },
+        Step {
+            name: "one press on it (a double click even) ends the ad: nothing else in the page is pressed, and the page is hidden again",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                if let Some(w) = a.skip.shown.get() {
+                    let (x, y) = (w.at.x + w.at.w as i32 / 2, w.at.y + w.at.h as i32 / 2);
+                    let hit = [0, 1].map(|_| press_at(a, a.window.hwnd(), x, y, Svc::Ytm));
+                    c.stash.insert("press", format!("{hit:?}"));
+                }
+            },
+            check: |a, c, ms| {
+                if ms % 400 < 200 {
+                    eval_into(view_of(a, Svc::Ytm), a, "stray", STRAY_PROBE);
+                }
+                let got = c.scripts.get("stray").cloned().unwrap_or_default();
+                ok_if(got == "[1,0,true]" && c.stash.get("press").is_some_and(|p| p == "[true, true]"), || format!("{got} press {:?}", c.stash.get("press")))?;
+                ok_if(!a.player.in_ad(Svc::Ytm) && a.skip.shown.get().is_none() && on_home(a) && playing(a, Svc::Ytm), || format!("in_ad={} {:?}", a.player.in_ad(Svc::Ytm), visible(a)))
+            },
+        },
+        Step {
+            name: "in the tray with the mini player open: that button is in the mini player",
+            timeout_ms: 10_000,
+            action: |a, t, c| {
+                c.scripts.remove("stray");
+                a.open_mini(t);
+                a.hide_to_tray();
+                let _ = view_of(a, Svc::Ytm).evaluate_script(STRAY_START);
+            },
+            check: |a, _, _| skip_in(a, Svc::Ytm, crate::skip::Place::Mini).map(|_| ()),
+        },
+        Step {
+            name: "one press on it there ends the ad, and the page is back in the main window",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                if let (Some(w), Some(m)) = (a.skip.shown.get(), &a.mini) {
+                    let hit = press_at(a, m.window.hwnd(), w.at.x + w.at.w as i32 / 2, w.at.y + w.at.h as i32 / 2, Svc::Ytm);
+                    c.stash.insert("press", format!("{hit:?}"));
+                }
+            },
+            check: |a, c, _| {
+                ok_if(c.stash.get("press").is_some_and(|p| p == "true"), || format!("press {:?}", c.stash.get("press")))?;
+                ok_if(!a.player.in_ad(Svc::Ytm) && playing(a, Svc::Ytm) && in_main(a, Svc::Ytm), || format!("in_ad={} in main={}", a.player.in_ad(Svc::Ytm), in_main(a, Svc::Ytm)))
+            },
+        },
+        Step {
+            name: "another ad: the button is in the mini player again",
+            timeout_ms: 6_000,
+            action: |a, _, _| {
+                let _ = view_of(a, Svc::Ytm).evaluate_script(STRAY_START);
+            },
+            check: |a, _, _| skip_in(a, Svc::Ytm, crate::skip::Place::Mini).map(|_| ()),
+        },
+        Step {
+            name: "the mini player closed while it shows the button: the page lives on, and the button moves to the dock",
+            timeout_ms: 4_000,
+            action: |a, _, _| {
+                a.close_mini();
+                a.show_main();
+            },
+            check: |a, _, _| {
+                skip_in(a, Svc::Ytm, crate::skip::Place::Dock)?;
+                ok_if(in_main(a, Svc::Ytm) && a.player.in_ad(Svc::Ytm), || "not in the main window".into())
+            },
+        },
+        Step {
+            name: "the page brought on screen during that ad: whole, with nothing drawn on it",
+            timeout_ms: 4_000,
+            action: |a, t, c| {
+                c.scripts.remove("skipSpot");
+                a.handle(FrameCmd::HomePanel(false), false, t);
+                a.handle(FrameCmd::Show(Svc::Ytm), false, t);
+            },
+            check: |a, c, ms| {
+                eval_into(view_of(a, Svc::Ytm), a, "skipSpot", SKIP_SPOT_PROBE);
+                let got = c.scripts.get("skipSpot").cloned().unwrap_or_default();
+                let w = view_of(a, Svc::Ytm).bounds().ok().map(|b| b.size.to_physical::<u32>(1.0).width).unwrap_or(0);
+                // Looked at a while after: the ring of an earlier ad once came back a moment later.
+                ok_if(ms >= 800 && a.player.in_ad(Svc::Ytm) && a.skip.shown.get().is_none() && got == "\"no ring\"" && w > 600, || format!("{:?} ring {got}, {w} px wide", a.skip.shown.get()))
+            },
+        },
+        Step {
+            name: "and it ends by itself like any ad",
+            timeout_ms: 22_000,
+            action: nothing,
+            check: |a, _, _| ok_if(!a.player.in_ad(Svc::Ytm) && playing(a, Svc::Ytm), || both(a)),
+        },
+        Step {
             name: "theme switch off removes the restyle",
             timeout_ms: 5_000,
-            action: |a, _, _| a.set_setting("theme", false),
+            action: |a, t, _| {
+                a.handle(FrameCmd::HomePanel(true), false, t);
+                a.set_setting("theme", false);
+            },
             check: |a, _, _| ok_if(!a.player.get(Svc::Ytm).theme_applied && !a.player.get(Svc::Spotify).theme_applied, || "still applied".into()),
         },
         Step {
@@ -894,14 +1191,13 @@ fn steps() -> Vec<Step> {
             },
         },
         Step {
-            name: "picking a match likes it in Spotify (its own button), and the Spotify heart fills",
-            timeout_ms: 8_000,
+            name: "two matches clicked right after each other are both liked in Spotify (its own buttons), and the Spotify heart fills",
+            timeout_ms: 10_000,
             action: |a, t, c| {
-                if let Some(f) = a.likes.finder.clone()
-                    && let Some(m) = f.matches.iter().find(|m| !m.liked)
-                {
-                    c.stash.insert("want", m.title.clone());
-                    a.handle(FrameCmd::LikePick { id: f.id, idx: m.idx }, false, t);
+                if let Some(f) = a.likes.finder.clone() {
+                    let new: Vec<_> = f.matches.iter().filter(|m| !m.liked).collect();
+                    c.stash.insert("want", new.iter().map(|m| m.title.clone()).collect::<Vec<_>>().join("|"));
+                    new.iter().for_each(|m| a.handle(FrameCmd::LikePick { id: f.id, idx: m.idx }, false, t));
                 }
                 c.scripts.remove("hearts");
                 eval_into(view_of(a, Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
@@ -912,15 +1208,32 @@ fn steps() -> Vec<Step> {
                     eval_into(view_of(a, Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
                 }
                 ok_if(like_saved(a), || format!("{:?}", like_status(a)))?;
-                ok_if(fixture_liked(c, "spLikes", &want), || format!("page {:?} want {want:?}", c.scripts.get("spLikes")))?;
+                ok_if(want.split('|').count() == 2 && want.split('|').all(|w| fixture_liked(c, "spLikes", w)), || format!("page {:?} want {want:?}", c.scripts.get("spLikes")))?;
+                ok_if(a.likes.finder.as_ref().is_some_and(|f| f.matches.iter().all(|m| m.liked)), || "a row is not marked".into())?;
                 ok_if(a.likes.saved_for(Svc::Spotify, &playing_key(a)), || "not remembered".into())?;
                 probe_until(&a.frame, a, c, ms, "hearts", HEARTS_PROBE, "[true,true,true]")
             },
         },
         Step {
-            name: "the like list closes by itself; the views are back as they were, Spotify's page where it was",
+            name: "the like list stays open afterwards, every row says Liked and none is greyed out",
+            timeout_ms: 7_000,
+            action: |_, _, c| {
+                c.scripts.remove("rows");
+            },
+            check: |a, c, ms| {
+                ok_if(a.likes.finder.is_some(), || "the list closed by itself".into())?;
+                ok_if(ms >= 4_000, || "waiting".into())?;
+                eval_into(&a.frame, a, "rows", LIKE_ROWS_PROBE);
+                let got = c.scripts.get("rows").cloned().unwrap_or_default();
+                ok_if(got == "[false,\"Liked,Liked,Liked\",0]", || got.clone())
+            },
+        },
+        Step {
+            name: "a click outside closes it; the views are back as they were, Spotify's page where it was",
             timeout_ms: 5_000,
-            action: nothing,
+            action: |a, _, _| {
+                let _ = a.frame.evaluate_script("document.getElementById('scrim').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");
+            },
             check: |a, c, ms| {
                 let before = c.stash.get("visibleBefore").cloned().unwrap_or_default();
                 ok_if(a.likes.finder.is_none() && format!("{:?}", visible(a)) == before, || format!("list open {}, views {:?} want {before}", a.likes.finder.is_some(), visible(a)))?;
@@ -1251,6 +1564,107 @@ fn steps() -> Vec<Step> {
                 let got = c.scripts.get("radio").cloned().unwrap_or_default();
                 ok_if(got == r#"["all","true",0,-1]"#, || got)
             },
+        },
+        Step {
+            name: "Home's songs each have a heart: Jump back in, Your listening and the picks that are songs",
+            timeout_ms: 5_000,
+            action: |_, _, c| {
+                c.scripts.remove("rowHearts");
+            },
+            check: |a, c, _| {
+                eval_into(&a.frame, a, "rowHearts", ROW_HEARTS_PROBE);
+                let got = c.scripts.get("rowHearts").cloned().unwrap_or_default();
+                let n: Vec<[u32; 2]> = serde_json::from_str(&got).unwrap_or_default();
+                ok_if(n.len() == 3 && n.iter().all(|[songs, hearts]| *songs > 0 && songs == hearts), || got.clone())
+            },
+        },
+        Step {
+            name: "the buttons on a Jump back in row sit inside it, over none of the others",
+            timeout_ms: 5_000,
+            action: |_, _, c| {
+                c.scripts.remove("rowFit");
+            },
+            check: |a, c, _| {
+                eval_into(&a.frame, a, "rowFit", ROW_FIT_PROBE);
+                let got = c.scripts.get("rowFit").cloned().unwrap_or_default();
+                let n: (u32, u32) = serde_json::from_str(&got).unwrap_or_default();
+                ok_if(n.0 > 0 && n.1 == 0, || format!("[rows, buttons out of place] {got}"))
+            },
+        },
+        Step {
+            name: "the heart of a YouTube Music song on Home lists its matches there; Home stays behind it",
+            timeout_ms: 8_000,
+            action: |a, _, c| {
+                c.scripts.remove("lpTabs");
+                c.scripts.remove("ytmSearch");
+                eval_into(view_of(a, Svc::Ytm), a, "ytmBefore", "location.href");
+                let _ = a.frame.evaluate_script("document.querySelector('#recent .cell:has([data-svc=ytm]) .rowheart').click()");
+            },
+            check: |a, c, _| {
+                eval_into(view_of(a, Svc::Ytm), a, "ytmSearch", "location.href");
+                let f = a.likes.finder.as_ref().ok_or("no list")?;
+                ok_if(c.scripts.contains_key("ytmSearch") && c.scripts.get("ytmSearch") != c.scripts.get("ytmBefore"), || "YouTube Music's page did not search".into())?;
+                ok_if(f.svc == Svc::Ytm && f.status == LikeStatus::Ready && f.matches.len() == 2 && a.search.open, || format!("{:?} {:?} {} home={}", f.svc, f.status, f.matches.len(), a.search.open))?;
+                eval_into(&a.frame, a, "lpTabs", LP_TABS_PROBE);
+                let got = c.scripts.get("lpTabs").cloned().unwrap_or_default();
+                ok_if(got == "\"ytm*,spotify,soundcloud\"" || got == "\"ytm*,spotify\"", || got.clone())
+            },
+        },
+        Step {
+            name: "its Spotify button lists the same song there, YouTube Music's page is back where it was",
+            timeout_ms: 10_000,
+            action: |a, _, c| {
+                c.scripts.remove("backHome");
+                c.stash.insert("song", a.likes.finder.as_ref().map(|f| f.title.clone()).unwrap_or_default());
+                let _ = a.frame.evaluate_script("document.querySelector('#lp-tabs [data-svc=spotify]').click()");
+            },
+            check: |a, c, _| {
+                let f = a.likes.finder.as_ref().ok_or("no list")?;
+                ok_if(f.svc == Svc::Spotify && f.from == Svc::Ytm && Some(&f.title) == c.stash.get("song") && f.status == LikeStatus::Ready && f.matches.len() == 3, || format!("{:?} {:?} {}", f.svc, f.status, f.matches.len()))?;
+                eval_into(view_of(a, Svc::Ytm), a, "backHome", "location.href");
+                ok_if(c.scripts.contains_key("backHome") && c.scripts.get("backHome") == c.scripts.get("ytmBefore"), || format!("YouTube Music shows {:?}, before {:?}", c.scripts.get("backHome"), c.scripts.get("ytmBefore")))
+            },
+        },
+        Step {
+            name: "a like picked there is made in Spotify, and the song's heart on Home fills",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.scripts.remove("rowLiked");
+                if let Some(f) = a.likes.finder.clone()
+                    && let Some(m) = f.matches.iter().find(|m| !m.liked)
+                {
+                    c.stash.insert("want", m.title.clone());
+                    a.handle(FrameCmd::LikePick { id: f.id, idx: m.idx }, false, t);
+                }
+                eval_into(view_of(a, Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
+            },
+            check: |a, c, _| {
+                eval_into(view_of(a, Svc::Spotify), a, "spLikes", FIXTURE_LIKES_PROBE);
+                eval_into(&a.frame, a, "rowLiked", "document.querySelector('#recent .cell:has([data-svc=ytm]) .rowheart').classList.contains('liked')");
+                let want = c.stash.get("want").cloned().unwrap_or_default();
+                ok_if(like_saved(a) && fixture_liked(c, "spLikes", &want), || format!("{:?} page {:?} want {want:?}", like_status(a), c.scripts.get("spLikes")))?;
+                ok_if(c.scripts.get("rowLiked").is_some_and(|x| x == "true"), || "heart not filled".into())
+            },
+        },
+        Step {
+            name: "signed out of Spotify, the like list says to sign in there",
+            timeout_ms: 9_000,
+            action: |a, t, c| {
+                c.scripts.remove("lpOut");
+                let _ = view_of(a, Svc::Spotify).evaluate_script("window.__fixture.signOut(true)");
+                let title = c.stash.get("song").cloned().unwrap_or_default();
+                a.handle(FrameCmd::LikeSong { svc: Svc::Spotify, from: Svc::Ytm, title, artist: String::new(), q: None }, false, t);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "lpOut", "document.getElementById('lp-status').textContent", "\"You're not signed in to Spotify. Open it and sign in to like songs there.\""),
+        },
+        Step {
+            name: "the list closed, Home is still there",
+            timeout_ms: 5_000,
+            action: |a, t, _| {
+                let _ = view_of(a, Svc::Spotify).evaluate_script("window.__fixture.signOut(false)");
+                a.handle(FrameCmd::LikeClose, false, t);
+            },
+            check: |a, _, ms| ok_if(ms > 1_200 && a.likes.finder.is_none() && on_home(a), || format!("list {} home={}", a.likes.finder.is_some(), a.search.open)),
         },
         Step {
             name: "playing a Spotify track again from Jump back in",
@@ -1951,7 +2365,7 @@ return q.width>0&&n.scrollWidth<=n.clientWidth&&q.left>=r.left&&q.right<=r.right
 const STATS_DATA: &str = "{history:true,plays:3,recent:[],picks:{},stats:{week:S,all:S}}";
 const STATS_LOAD: &str = "(function(){var S={secs:200,plays:3,ytm:200,spotify:0,soundcloud:0,artists:[{name:'Chris_Brown',secs:120}],albums:[{title:'Indigo',artist:'Chris Brown',secs:90,art:null}],songs:[{svc:'ytm',title:'Song A',artist:'Band',plays:2,link:'watch?v=abcdefghijk'}]};window.dp.home(DATA);return 1})()";
 /// [buttons per list (artists, albums, songs), the song's tooltip].
-const STATS_PROBE: &str = "(function(){var n=function(id){return document.querySelectorAll('#'+id+' button').length};return [n('st-artists'),n('st-albums'),n('st-songs'),document.querySelector('#st-songs button').title]})()";
+const STATS_PROBE: &str = "(function(){var n=function(id){return document.querySelectorAll('#'+id+' button.go').length};return [n('st-artists'),n('st-albums'),n('st-songs'),document.querySelector('#st-songs button').title]})()";
 /// [the search box, the kind of result shown].
 const LOOKUP_PROBE: &str = "(function(){return [document.getElementById('q').value,document.querySelector('.chips [aria-checked=true]').dataset.filter]})()";
 /// Where the result columns start: how many different left edges.
@@ -2344,9 +2758,10 @@ fn soundcloud_steps() -> Vec<Step> {
             },
         },
         Step {
-            name: "the list closes; SoundCloud's page is back where it was",
+            name: "the list closed, SoundCloud's page is back where it was",
             timeout_ms: 6_000,
-            action: |_, _, c| {
+            action: |a, t, c| {
+                a.handle(FrameCmd::LikeClose, false, t);
                 c.scripts.remove("cloud");
             },
             check: |a, c, ms| {
@@ -2599,6 +3014,225 @@ fn soundcloud_steps() -> Vec<Step> {
     ]
 }
 
+/// The status the stand-in Discord shows now (null: none).
+fn on_discord(c: &Ctx) -> serde_json::Value {
+    c.discord.as_ref().and_then(|d| d.lock().unwrap().shown.last().map(|s| s.0.clone())).unwrap_or_default()
+}
+
+/// How many statuses (and clears) the stand-in Discord received.
+fn discord_count(c: &Ctx) -> usize {
+    c.discord.as_ref().map(|d| d.lock().unwrap().shown.len()).unwrap_or_default()
+}
+
+/// The stand-in shows the song playing in YouTube Music, with its progress right to 2.5 s.
+fn discord_right(a: &App, c: &Ctx) -> Result<(), String> {
+    let got = on_discord(c);
+    let np = a.player.now_playing(a.now_ms()).ok_or("nothing plays")?;
+    let t = np.track.unwrap_or_default();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as f64;
+    let at = (now - got["timestamps"]["start"].as_f64().unwrap_or(0.0)) / 1000.0;
+    let len = (got["timestamps"]["end"].as_f64().unwrap_or(0.0) - got["timestamps"]["start"].as_f64().unwrap_or(0.0)) / 1000.0;
+    let near = |x: f64, y: Option<f64>, by: f64| y.is_some_and(|y| (x - y).abs() <= by);
+    let right = np.playing
+        && got["details"] == t.title.as_str()
+        && got["state"] == t.artist.as_str()
+        && got["assets"]["large_text"].as_str().is_some_and(|s| s.ends_with("on YouTube Music"))
+        && near(at, np.position, 2.6)
+        && near(len, np.duration, 0.1);
+    ok_if(right, || format!("{got} at {at:.1} of {len:.1}; playing={} {:?} at {:?} of {:?}", np.playing, t.title, np.position, np.duration))
+}
+
+const DISCORD_LINE_PROBE: &str = "(function(){var l=document.getElementById('discord-link');return [document.querySelector('[data-setting=discord]').checked,l.hidden?'':l.textContent]})()";
+
+/// The Discord status, against a stand-in for the Discord app (never the real one).
+fn discord_steps() -> Vec<Step> {
+    vec![
+        Step {
+            name: "Discord status is off by default: a running Discord hears nothing",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.discord = Some(fake_discord::start(a.discord.prefix()));
+                a.handle(FrameCmd::HomePanel(false), false, t);
+                a.page_cmd(Svc::Ytm, "play", None);
+            },
+            check: |a, c, ms| {
+                let n = c.discord.as_ref().map_or(99, |d| d.lock().unwrap().connections);
+                ok_if(!a.settings.discord && n == 0 && playing(a, Svc::Ytm) && ms >= 3_000, || format!("connections {n}, {}", both(a)))
+            },
+        },
+        Step {
+            name: "switched on, Discord shows the song, artist, service and progress",
+            timeout_ms: 8_000,
+            action: |a, _, _| a.set_setting("discord", true),
+            check: |a, c, _| {
+                discord_right(a, c)?;
+                let client = c.discord.as_ref().map(|d| d.lock().unwrap().client.clone()).unwrap_or_default();
+                ok_if(client == duetport_core::presence::APP_ID && a.discord.link == Link::Connected, || format!("{client} {:?}", a.discord.link))
+            },
+        },
+        Step {
+            name: "Settings says Discord is connected",
+            timeout_ms: 4_000,
+            action: |a, t, c| {
+                c.scripts.remove("dcLine");
+                a.handle(FrameCmd::SettingsPanel(true), false, t);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "dcLine", DISCORD_LINE_PROBE, "[true,\"Connected to Discord.\"]"),
+        },
+        Step {
+            name: "a pause clears the status after 5 s",
+            timeout_ms: 9_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::SettingsPanel(false), false, t);
+                a.page_cmd(Svc::Ytm, "pause", None);
+            },
+            check: |_, c, ms| ok_if(on_discord(c).is_null() && ms >= 4_500, || format!("{} after {ms} ms", on_discord(c))),
+        },
+        Step {
+            name: "playing on shows it again",
+            timeout_ms: 9_000,
+            action: |a, _, _| a.page_cmd(Svc::Ytm, "play", None),
+            check: |a, c, _| discord_right(a, c),
+        },
+        Step {
+            name: "an ad clears the status at once",
+            timeout_ms: 3_000,
+            action: |a, _, _| fixture_ad(a, Svc::Ytm, 6),
+            check: |a, c, _| ok_if(a.player.in_ad(Svc::Ytm) && on_discord(c).is_null(), || on_discord(c).to_string()),
+        },
+        Step {
+            name: "the ad itself is never shown, the song after it is",
+            timeout_ms: 16_000,
+            action: |_, _, c| {
+                c.stash.insert("dcCount", discord_count(c).to_string());
+            },
+            check: |a, c, _| {
+                discord_right(a, c)?;
+                let new = discord_count(c) - c.stash["dcCount"].parse::<usize>().unwrap_or(0);
+                ok_if(new == 1 && !a.player.in_ad(Svc::Ytm), || format!("{new} changes"))
+            },
+        },
+        Step {
+            name: "the next song replaces it",
+            timeout_ms: 9_000,
+            action: |a, _, c| {
+                c.stash.insert("dcOld", on_discord(c)["details"].as_str().unwrap_or_default().into());
+                a.page_cmd(Svc::Ytm, "next", None);
+            },
+            check: |a, c, _| {
+                discord_right(a, c)?;
+                ok_if(on_discord(c)["details"].as_str() != Some(c.stash["dcOld"].as_str()), || "still the old song".into())
+            },
+        },
+        Step {
+            name: "a jump within the song moves Discord's progress bar",
+            timeout_ms: 9_000,
+            action: |a, _, c| {
+                c.stash.insert("dcCount", discord_count(c).to_string());
+                a.page_cmd(Svc::Ytm, "seek", Some(json!({ "t": 15.0 })));
+            },
+            check: |a, c, _| {
+                discord_right(a, c)?;
+                ok_if(discord_count(c) == c.stash["dcCount"].parse::<usize>().unwrap_or(0) + 1, || format!("{} changes", discord_count(c)))
+            },
+        },
+        Step {
+            name: "Discord restarted: the status comes back by itself",
+            timeout_ms: 9_000,
+            action: |_, _, c| {
+                c.stash.insert("dcCount", discord_count(c).to_string());
+                if let Some(d) = &c.discord {
+                    d.lock().unwrap().restart = true;
+                }
+            },
+            check: |a, c, _| {
+                let n = c.discord.as_ref().map_or(0, |d| d.lock().unwrap().connections);
+                ok_if(n == 2 && discord_count(c) > c.stash["dcCount"].parse().unwrap_or(0), || format!("connections {n}, statuses {}", discord_count(c)))?;
+                discord_right(a, c)
+            },
+        },
+        Step {
+            name: "a status Discord turns down is said in Settings, and the music plays on",
+            timeout_ms: 9_000,
+            action: |a, t, c| {
+                c.scripts.remove("dcLine");
+                if let Some(d) = &c.discord {
+                    d.lock().unwrap().refuse = Some(4000);
+                }
+                a.handle(FrameCmd::SettingsPanel(true), false, t);
+                a.page_cmd(Svc::Ytm, "next", None);
+            },
+            check: |a, c, ms| {
+                probe_until(&a.frame, a, c, ms, "dcLine", DISCORD_LINE_PROBE, "[true,\"Discord turned the status down (error 4000).\"]")?;
+                ok_if(playing(a, Svc::Ytm), || both(a))
+            },
+        },
+        Step {
+            name: "switched off, the status is cleared and Discord hears nothing more",
+            timeout_ms: 9_000,
+            action: |a, t, c| {
+                if let Some(d) = &c.discord {
+                    d.lock().unwrap().refuse = None;
+                }
+                a.handle(FrameCmd::SettingsPanel(false), false, t);
+                a.set_setting("discord", false);
+                a.page_cmd(Svc::Ytm, "next", None);
+            },
+            check: |a, c, ms| {
+                let (on, last) = c.discord.as_ref().map_or((true, 0), |d| {
+                    let d = d.lock().unwrap();
+                    (d.connected, d.shown.last().map_or(0, |s| s.1.elapsed().as_millis() as u64))
+                });
+                ok_if(on_discord(c).is_null() && !on && playing(a, Svc::Ytm) && ms >= 4_000 && last >= 3_500, || format!("connected={on} last {last} ms ago: {}", on_discord(c)))
+            },
+        },
+    ]
+}
+
+/// A saved level has to reach every new document of a service, above 100% too.
+fn reload_steps() -> Vec<Step> {
+    fn reload_at(a: &mut App, t: Ev, c: &mut Ctx, v: f64) {
+        c.scripts.remove("relv");
+        a.handle(FrameCmd::Volume { svc: Svc::Spotify, v }, false, t);
+        let home = serde_json::to_string(&a.cfgs[Svc::Spotify.idx()].url).unwrap();
+        let _ = view_of(a, Svc::Spotify).evaluate_script(&format!("window.__old=1;location.replace({home})"));
+    }
+    vec![
+        Step {
+            name: "a page loaded again plays at the level it had: 40%",
+            timeout_ms: 10_000,
+            action: |a, t, c| reload_at(a, t, c, 0.4),
+            check: |a, c, ms| probe_until(view_of(a, Svc::Spotify), a, c, ms, "relv", RELOADED_LEVEL_PROBE, "40"),
+        },
+        Step {
+            name: "a page loaded again plays at the level it had: 150%",
+            timeout_ms: 10_000,
+            action: |a, t, c| reload_at(a, t, c, 1.5),
+            check: |a, c, ms| probe_until(view_of(a, Svc::Spotify), a, c, ms, "relv", RELOADED_LEVEL_PROBE, "150"),
+        },
+        Step {
+            name: "and its next song is boosted 1.5x",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.scripts.remove("boost");
+                a.handle(FrameCmd::Play(Some(Svc::Spotify)), false, t);
+            },
+            check: |a, c, ms| {
+                probe_until(view_of(a, Svc::Spotify), a, c, ms, "boost", "(function(){var a=document.querySelector('#player audio'),s=window.__duetport.sound(a);return [s.boost.join(),s.limited,s.routed,!a.paused]})()", r#"["1.5",true,true,true]"#)
+            },
+        },
+        Step {
+            name: "back at 100% with YouTube Music playing",
+            timeout_ms: 8_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::Volume { svc: Svc::Spotify, v: 1.0 }, false, t);
+                a.handle(FrameCmd::Play(Some(Svc::Ytm)), false, t);
+            },
+            check: |a, _, _| ok_if(playing(a, Svc::Ytm) && !playing(a, Svc::Spotify), || both(a)),
+        },
+    ]
+}
+
 pub struct SelfTest {
     report: PathBuf,
     data: PathBuf,
@@ -2610,13 +3244,208 @@ pub struct SelfTest {
     results: Vec<serde_json::Value>,
 }
 
+/// Skip ad with the service's page on screen: the page stays there until the pointer comes to it.
+fn skip_page_steps() -> Vec<Step> {
+    vec![
+        Step {
+            name: "Skip ad with YouTube Music's page on screen: the page stays whole while the pointer is elsewhere",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.scripts.remove("stray");
+                a.handle(FrameCmd::HomePanel(false), false, t);
+                a.handle(FrameCmd::Show(Svc::Ytm), false, t);
+                fixture_strict_ad(a, Svc::Ytm, 60);
+                let _ = view_of(a, Svc::Ytm).evaluate_script(STRAY_START);
+            },
+            check: |a, _, ms| {
+                ok_if(a.player.can_skip_ad(Svc::Ytm) && skip_middle(a).is_some() && ms > 2_500, || format!("skippable={} room {:?}", a.player.can_skip_ad(Svc::Ytm), skip_middle(a)))?;
+                page_in_place(a, Svc::Ytm)
+            },
+        },
+        Step {
+            name: "the pointer comes to Skip ad: YouTube Music's own button is there and looks the same, and a picture stands in for the page",
+            timeout_ms: 1_500,
+            action: |a, _, c| {
+                c.stash.insert("looks", skip_looks(a));
+                pointer_to_skip(a);
+            },
+            check: |a, c, _| {
+                skip_in(a, Svc::Ytm, crate::skip::Place::Dock)?;
+                picture_there(a)?;
+                looks_same(a, c.stash.get("looks").map_or("", String::as_str))?;
+                ok_if(a.player.in_ad(Svc::Ytm) && !a.search.open, || "the ad or the page is gone".into())
+            },
+        },
+        Step {
+            name: "the pointer leaves without a press: the page is back, the ad plays on and nothing was pressed",
+            timeout_ms: 2_000,
+            action: |a, _, c| {
+                c.scripts.remove("stray");
+                a.skip.pointer.set(Some(None));
+            },
+            check: |a, c, ms| {
+                eval_into(view_of(a, Svc::Ytm), a, "stray", STRAY_PROBE);
+                page_in_place(a, Svc::Ytm)?;
+                let got = c.scripts.get("stray").cloned().unwrap_or_default();
+                ok_if(got == "[0,0,true]" && a.player.in_ad(Svc::Ytm) && ms > 400, || format!("{got} in_ad={}", a.player.in_ad(Svc::Ytm)))
+            },
+        },
+        Step {
+            name: "a press quicker than the button: it presses nothing in the page, and the button is there for the next",
+            timeout_ms: 1_000,
+            action: |a, _, c| {
+                c.scripts.remove("stray");
+                if let Some((_, x, y)) = skip_middle(a) {
+                    a.skip.pointer.set(Some(Some((x, y))));
+                }
+                let _ = a.frame.evaluate_script("document.getElementById('skip-ad').click()");
+            },
+            check: |a, c, _| {
+                eval_into(view_of(a, Svc::Ytm), a, "stray", STRAY_PROBE);
+                skip_in(a, Svc::Ytm, crate::skip::Place::Dock)?;
+                let got = c.scripts.get("stray").cloned().unwrap_or_default();
+                ok_if(got == "[0,0,true]" && a.player.in_ad(Svc::Ytm), || got)
+            },
+        },
+        Step {
+            name: "one press there (a double click even) ends the ad with the page on screen, and nothing else in it is pressed",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("stray");
+                c.stash.remove("press");
+                if let Some((top, x, y)) = skip_middle(a) {
+                    let hit = [0, 1].map(|_| press_at(a, top, x, y, Svc::Ytm));
+                    c.stash.insert("press", format!("{hit:?}"));
+                }
+            },
+            check: |a, c, _| {
+                eval_into(view_of(a, Svc::Ytm), a, "stray", STRAY_PROBE);
+                let got = c.scripts.get("stray").cloned().unwrap_or_default();
+                ok_if(got == "[1,0,true]" && c.stash.get("press").is_some_and(|p| p == "[true, true]"), || format!("{got} press {:?}", c.stash.get("press")))?;
+                ok_if(!a.player.in_ad(Svc::Ytm) && playing(a, Svc::Ytm), || both(a))?;
+                page_in_place(a, Svc::Ytm)
+            },
+        },
+        Step {
+            name: "the next ad with the pointer still there: its button comes by itself",
+            timeout_ms: 6_000,
+            action: |a, _, _| {
+                fixture_strict_ad(a, Svc::Ytm, 60);
+                let _ = view_of(a, Svc::Ytm).evaluate_script(STRAY_START);
+            },
+            check: |a, _, _| {
+                skip_in(a, Svc::Ytm, crate::skip::Place::Dock)?;
+                picture_there(a)
+            },
+        },
+        Step {
+            name: "Home opened meanwhile: the button stays in the dock and the picture goes",
+            timeout_ms: 2_000,
+            action: |a, t, _| a.handle(FrameCmd::HomePanel(true), false, t),
+            check: |a, _, ms| {
+                skip_in(a, Svc::Ytm, crate::skip::Place::Dock)?;
+                ok_if(a.search.open && a.skip.still.borrow().is_none() && ms > 300, || format!("home={} picture {}", a.search.open, a.skip.still.borrow().is_some()))
+            },
+        },
+        Step {
+            name: "the queue open beside the page: the button is still whole in the dock",
+            timeout_ms: 3_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::HomePanel(false), false, t);
+                a.handle(FrameCmd::QueuePanel(true), false, t);
+            },
+            check: |a, _, ms| {
+                skip_in(a, Svc::Ytm, crate::skip::Place::Dock)?;
+                ok_if(a.queue_beside() && ms > 600, || "not beside".into())
+            },
+        },
+        Step {
+            name: "the window made smaller during it: the page and the picture end up right",
+            timeout_ms: 4_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::QueuePanel(false), false, t);
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(900.0, 640.0));
+            },
+            check: |a, _, ms| {
+                ok_if(ms > 800, || "waiting".into())?;
+                page_in_place(a, Svc::Ytm)
+            },
+        },
+        Step {
+            name: "the mini player open over the page: the pointer brings the button there, and the main window shows the picture",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.stash.remove("went");
+                a.skip.pointer.set(Some(None));
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0));
+                a.open_mini(t);
+            },
+            check: |a, _, ms| {
+                if ms > 2_500 && a.skip.shown.get().is_none() && a.skip_place().is_some_and(|p| p.1 == crate::skip::Place::Mini) {
+                    pointer_to_skip(a);
+                }
+                skip_in(a, Svc::Ytm, crate::skip::Place::Mini)?;
+                picture_there(a)
+            },
+        },
+        Step {
+            name: "the mini player closed with the button in it: the page is back in the main window",
+            timeout_ms: 3_000,
+            action: |a, _, _| {
+                a.skip.pointer.set(Some(None));
+                a.close_mini();
+            },
+            check: |a, _, ms| {
+                ok_if(ms > 300 && a.player.in_ad(Svc::Ytm), || "waiting".into())?;
+                page_in_place(a, Svc::Ytm)
+            },
+        },
+        Step {
+            name: "that ad ended with one press as well",
+            timeout_ms: 6_000,
+            action: |a, _, c| {
+                c.stash.remove("press");
+                pointer_to_skip(a);
+            },
+            check: |a, _, _| {
+                if skip_in(a, Svc::Ytm, crate::skip::Place::Dock).is_ok()
+                    && let Some((top, x, y)) = skip_middle(a)
+                {
+                    press_at(a, top, x, y, Svc::Ytm);
+                    a.skip.pointer.set(Some(None));
+                }
+                ok_if(!a.player.in_ad(Svc::Ytm) && playing(a, Svc::Ytm), || both(a))?;
+                page_in_place(a, Svc::Ytm)
+            },
+        },
+    ]
+}
+
 impl SelfTest {
     pub fn new(report: PathBuf, data: PathBuf) -> SelfTest {
         // The last two take YouTube Music's page away for a moment: they stay last.
         let mut all = steps();
+        let i = all.iter().position(|s| s.name == "theme switch off removes the restyle").unwrap_or(all.len());
+        all.splice(i..i, skip_page_steps());
         let last = all.split_off(all.len() - 2);
         all.extend(soundcloud_steps());
+        all.extend(discord_steps());
+        all.extend(reload_steps());
         all.extend(last);
+        // Debug builds: DUETPORT_SELFTEST_FROM=<text> runs the checks from the first named so.
+        #[cfg(debug_assertions)]
+        if let Ok(from) = std::env::var("DUETPORT_SELFTEST_FROM")
+            && let Some(i) = all.iter().position(|s| s.name.contains(&from))
+        {
+            all.drain(1..i.max(1));
+        }
+        // DUETPORT_SELFTEST_TO=<text>: and up to the first one named so.
+        #[cfg(debug_assertions)]
+        if let Ok(to) = std::env::var("DUETPORT_SELFTEST_TO")
+            && let Some(i) = all.iter().position(|s| s.name.contains(&to))
+        {
+            all.truncate(i + 1);
+        }
         SelfTest { report, data, steps: all, idx: 0, started: None, total: Instant::now(), ctx: Ctx::default(), results: Vec::new() }
     }
 
@@ -2630,6 +3459,9 @@ impl SelfTest {
         let started = match self.started {
             Some(s) => s,
             None => {
+                if self.idx == 0 {
+                    app.skip.pointer.set(Some(None)); // never the real one
+                }
                 (step.action)(app, target, &mut self.ctx);
                 let now = Instant::now();
                 self.started = Some(now);

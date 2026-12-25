@@ -2,6 +2,7 @@
 
 use crate::{
     UserEvent,
+    discord::Discord,
     log::{log, redact},
     smtc::Smtc,
     tray::{Tray, TrayAction},
@@ -15,6 +16,7 @@ use duetport_core::{
     likes::{self, Likes},
     lyrics::{Lyrics, Status as LyricsStatus},
     popup::Popup,
+    presence::{Presence, Update},
     protocol::{self, FrameCmd, PageMsg},
     queue::{self, NewItem, Queue},
     search::{Hit, Kind, Search},
@@ -89,6 +91,10 @@ pub struct App {
     /// The site ignored the press, so its view was brought up for the user to press Skip there;
     /// where to go back to when the ad ends: `None` = Home, `Some(svc)` = that service.
     pub skip_return: Option<(Svc, Option<Svc>)>,
+    /// The site's own Skip button is ringed in this service's page, for the ad now playing.
+    pub skip_pointed: Option<Svc>,
+    /// The site's own Skip button, shown in the dock or the mini player.
+    pub skip: crate::skip::SkipSlot,
     /// A hidden page that has not played anything yet gets its media load held back by
     /// Chromium until it is shown. While asked to play, such a page is shown at 1 x 1 px
     /// (since when), until its media moves or WAKE_MS pass.
@@ -109,10 +115,13 @@ pub struct App {
     pub toaster: crate::toast::Toaster,
     /// When the queue last asked a service to start a song (the self-test reads it).
     pub queue_started_ms: Option<u64>,
+    /// The Discord status: what it should show, and the link that shows it.
+    pub presence: Presence,
+    pub discord: Discord,
 }
 
 /// How long after Skip ad the site's ad may still show before its view is brought up.
-const SKIP_GRACE_MS: u128 = 1200;
+const SKIP_GRACE_MS: u128 = 300;
 /// How long a hidden page stays shown at 1 px for its player to load.
 /// SoundCloud takes up to 8 s from the press to the first sound.
 const WAKE_MS: u128 = 20_000;
@@ -179,6 +188,8 @@ impl App {
             }
             self.skip_pressed = self.skip_pressed.filter(|s| s.0 != svc);
             self.skip_return = self.skip_return.filter(|s| s.0 != svc && s.1 != Some(svc));
+            self.skip.spot[svc.idx()] = None;
+            self.sync_skip();
             self.views[svc.idx()] = None;
         }
         let fx = self.sync_service(svc);
@@ -197,16 +208,25 @@ impl App {
 
     // ---- layout and visibility --------------------------------------------------------------
 
-    pub fn layout(&self) {
+    fn main_layout(&self) -> duetport_core::layout::Layout {
         let size = self.window.inner_size();
         let scale = self.window.scale_factor();
-        let mut l = main_layout(size.width, size.height, scale);
-        if self.side_open() && queue_beside(size.width, scale) {
-            l = with_queue(l, scale);
-        }
+        let l = main_layout(size.width, size.height, scale);
+        if self.side_open() && queue_beside(size.width, scale) { with_queue(l, scale) } else { l }
+    }
+
+    /// Where a service's page goes in the main window.
+    pub fn content(&self) -> duetport_core::layout::Rect {
+        self.main_layout().content
+    }
+
+    pub fn layout(&self) {
+        let size = self.window.inner_size();
+        let l = self.main_layout();
+        self.fit_skip(l.content);
         let _ = self.frame.set_bounds(views::rect(l.frame));
         for svc in Svc::ALL {
-            let Some(v) = self.view(svc) else { continue };
+            let Some(v) = self.view(svc).filter(|_| self.skip.shown.get().is_none_or(|s| s.svc != svc)) else { continue };
             // Full size, but just past the window's right edge, where none of it shows.
             let r = if self.offstage(svc) { duetport_core::layout::Rect { x: size.width as i32 + 8, ..l.content } } else { l.content };
             let _ = v.set_bounds(views::rect(r));
@@ -257,6 +277,14 @@ impl App {
 
     /// The page the user sees. One that could not load stays hidden: the frame says so instead
     /// of WebView2's own error page.
+    pub fn on_screen(&self, svc: Svc) -> bool {
+        self.up(svc)
+    }
+
+    pub fn main_hwnd(&self) -> isize {
+        self.window.hwnd()
+    }
+
     fn up(&self, svc: Svc) -> bool {
         !self.panel_open() && svc == self.player.shown && !self.player.get(svc).load_failed
     }
@@ -267,10 +295,10 @@ impl App {
         !self.up(svc) && self.likes.finder.as_ref().is_some_and(|f| f.svc == svc)
     }
 
-    fn apply_visibility(&self) {
+    pub fn apply_visibility(&self) {
         for svc in Svc::ALL {
             if let Some(v) = self.view(svc) {
-                let _ = v.set_visible(self.up(svc) || self.offstage(svc));
+                let _ = v.set_visible(self.up(svc) || self.offstage(svc) || self.skip.shown.get().is_some_and(|s| s.svc == svc));
             }
         }
         self.notify_moved();
@@ -336,8 +364,10 @@ impl App {
                 "miniOnTop": self.settings.mini_on_top,
                 "history": self.settings.history,
                 "songPopup": self.settings.song_popup,
+                "discord": self.settings.discord,
             }),
         );
+        o.insert("discordLink".into(), self.discord.link.to_json());
         o.insert("update".into(), self.update.as_ref().map(|r| json!({ "version": r.version, "url": r.url })).unwrap_or(Value::Null));
         o.insert("updateDue".into(), json!(self.update_due));
         o.insert("updateApi".into(), json!(update::RELEASES_API));
@@ -350,6 +380,7 @@ impl App {
         o.insert("sleep".into(), self.sleep.to_json(self.now_ms()));
         if let Some(n) = o.get_mut("nowPlaying").and_then(Value::as_object_mut) {
             let np = self.player.now_playing(self.now_ms());
+            n.insert("skipRoom".into(), self.skip_json());
             // Next goes to the queue while songs wait; the playing song can be queued when it has a link.
             if self.queue_takes_next() {
                 n.insert("canNext".into(), json!(true));
@@ -506,6 +537,14 @@ impl App {
         }
     }
 
+    /// Rings the site's own Skip button in its page; with the keyboard there, Enter presses it.
+    fn point_at_skip(&self, svc: Svc) {
+        if let Some(v) = self.view(svc) {
+            let _ = v.focus();
+        }
+        self.page_cmd(svc, "skipPoint", None);
+    }
+
     /// Skip ad presses the site's own Skip button. If the ad is still on a moment later, the site
     /// did not take a scripted press, so its view comes up and the user presses Skip there; when
     /// the ad ends, the view they were on comes back (unless they moved on themselves).
@@ -514,16 +553,24 @@ impl App {
             self.skip_pressed = None;
             if self.player.in_ad(svc) && self.player.can_skip_ad(svc) {
                 let on_screen = !self.panel_open() && self.player.shown == svc;
-                log(format!("skip ad: {} kept the ad on; showing its page to press Skip there", svc.key()));
+                log(format!("skip ad: {} kept the ad on; pointing at its own Skip button", svc.key()));
+                self.skip_pointed = Some(svc);
                 if !on_screen {
                     let back = if self.search.open { None } else { Some(self.player.shown) };
                     self.skip_return = Some((svc, back));
                     self.show_main();
                     self.show(svc);
                 }
+                self.point_at_skip(svc);
+                self.push_state();
             } else {
                 log(format!("skip ad: {} ad ended", svc.key()));
             }
+        }
+        self.skip_late();
+        if self.skip_pointed.is_some_and(|s| !self.player.in_ad(s)) {
+            self.skip_pointed = None;
+            self.push_state();
         }
         if let Some((svc, back)) = self.skip_return {
             let still_there = !self.panel_open() && self.player.shown == svc;
@@ -545,12 +592,14 @@ impl App {
         self.check_wake();
         self.track_listening();
         self.check_skip();
+        self.sync_skip();
         let fx = self.queue.tick(&self.player, self.now_ms());
         self.apply_queue(fx);
         self.sync_hold();
         self.sync_lyrics();
         self.check_sleep();
         self.check_popup();
+        self.check_discord();
         // While a search runs, ask the pages for their results. Asking from here keeps working
         // when a hidden page's own timers are slowed down.
         if self.search.any_searching() {
@@ -577,6 +626,7 @@ impl App {
         }
         if self.likes.check_timeout(self.now_ms()) {
             log("like: the page did not answer in time");
+            self.like_next();
             self.push_state();
         }
         if self.last_slow_tick.elapsed().as_millis() < 950 {
@@ -727,8 +777,21 @@ impl App {
             }
             return;
         }
-        let Some((id, query)) = self.likes.start(svc, np.svc, &t.title, &t.artist, q, self.now_ms()) else { return };
-        log(format!("like {id}: looking for the playing song in {} ({} characters)", svc.key(), query.chars().count()));
+        let (from, title, artist) = (np.svc, t.title.clone(), t.artist.clone());
+        self.like_song(svc, from, &title, &artist, q);
+    }
+
+    /// Lists `svc`'s matches for a song, for the user to pick from. Titles are not logged.
+    pub fn like_song(&mut self, svc: Svc, from: Svc, title: &str, artist: &str, q: Option<String>) {
+        if !self.player.is_on(svc) {
+            return;
+        }
+        // The list moves to another service: the page that searched for it goes back first.
+        if self.likes.finder.as_ref().is_some_and(|f| f.svc != svc) {
+            self.close_likes();
+        }
+        let Some((id, query)) = self.likes.start(svc, from, title, artist, q, self.now_ms()) else { return self.push_state() };
+        log(format!("like {id}: looking for a song in {} ({} characters)", svc.key(), query.chars().count()));
         self.page_cmd(svc, "likeSearch", Some(json!({ "id": id, "q": query })));
         self.layout();
         self.apply_visibility();
@@ -751,9 +814,18 @@ impl App {
                 log(format!("like {id}: pressing {}'s like button for match {idx}", svc.key()));
                 self.page_cmd(svc, "likePick", Some(json!({ "id": id, "idx": idx, "title": m.title })));
             }
+            None if self.likes.finder.as_ref().is_some_and(|f| f.waiting.contains(&idx)) => log(format!("like {id}: match {idx} waits for the like before it")),
             None => log(format!("like {id}: match {idx} was already liked (or is no longer listed)")),
         }
         self.push_state();
+    }
+
+    /// Songs picked while another like was being saved are pressed one after another.
+    fn like_next(&mut self) {
+        if let Some((svc, id, m)) = self.likes.next_waiting(self.now_ms()) {
+            log(format!("like {id}: pressing {}'s like button for match {}", svc.key(), m.idx));
+            self.page_cmd(svc, "likePick", Some(json!({ "id": id, "idx": m.idx, "title": m.title })));
+        }
     }
 
     // ---- queue, sleep timer, song pop-up -----------------------------------------------------
@@ -861,6 +933,19 @@ impl App {
             && let Some(n) = np
         {
             self.song_popup(&n);
+        }
+    }
+
+    fn check_discord(&mut self) {
+        if !self.discord.is_on() {
+            return;
+        }
+        let np = self.player.now_playing(self.now_ms());
+        let unix_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        match self.presence.tick(np.as_ref(), self.now_ms(), unix_ms) {
+            Some(Update::Show(a)) => self.discord.show(a),
+            Some(Update::Clear) => self.discord.show(Value::Null),
+            None => {}
         }
     }
 
@@ -999,6 +1084,9 @@ impl App {
         let msg = match msg {
             PageMsg::Results { id, outcome, done } => return self.on_results(svc, id, outcome, done),
             PageMsg::Picks { v, items } => return self.on_picks(svc, v, items),
+            PageMsg::SkipSpot(at) => return self.on_skip_spot(svc, at),
+            PageMsg::SkipLabel(text) => return self.skip.label[svc.idx()] = text,
+            PageMsg::SkipReady => return self.on_skip_ready(svc),
             PageMsg::LikeMatches { id, outcome, done } => {
                 let summary = match &outcome {
                     Ok(m) => format!("{} matches", m.len()),
@@ -1015,6 +1103,7 @@ impl App {
             PageMsg::LikeSaved { id, idx, ok } => {
                 if self.likes.saved(svc, id, idx, ok) {
                     log(format!("like {id}: {} match {idx} {}", svc.key(), if ok { "is liked now" } else { "did not take the like" }));
+                    self.like_next();
                     self.push_state();
                 }
                 return;
@@ -1059,7 +1148,13 @@ impl App {
         // Ad state changes go to the log (no titles): how ads and Skip ad behave on the real sites.
         match msg {
             PageMsg::AdHint(on) => log(format!("{} ad hint {}", svc.key(), if on { "on" } else { "off" })),
-            PageMsg::AdSkippable(true) => log(format!("{} ad offers its Skip button", svc.key())),
+            PageMsg::AdSkippable(true) => {
+                log(format!("{} ad offers its Skip button", svc.key()));
+                // It plays, so its player has loaded: a page still held at 1 px for that gets its
+                // full size back, else its Skip button has no place to be shown from.
+                self.media_started[svc.idx()].set(true);
+                self.check_wake();
+            }
             PageMsg::Liked(v) if v != self.player.get(svc).liked => log(format!("{} playing song liked: {}", svc.key(), v.map_or("unknown", |l| if l { "yes" } else { "no" }))),
             _ => {}
         }
@@ -1079,7 +1174,7 @@ impl App {
             }
             // So does the volume (the new document starts at full).
             let v = self.settings.volume(svc);
-            if v < 1.0 {
+            if v != 1.0 {
                 self.page_cmd(svc, "volume", Some(json!({ "v": v })));
             }
         }
@@ -1173,12 +1268,20 @@ impl App {
             FrameCmd::SkipAd(s) => {
                 // Only ever on the user's click, and only when the service offers a Skip button.
                 let target = self.player.target(s);
-                if self.player.can_skip_ad(target) {
+                let shown = !self.panel_open() && self.player.shown == target;
+                if !self.player.can_skip_ad(target) {
+                    log(format!("skip ad: {} offers no skip now", target.key()));
+                } else if self.skip.reach.get() || (self.skip_place().is_some_and(|p| p.0 == target && p.2) && self.at_skip()) {
+                    // Pressed before the site's own button got there: it is there for the next press.
+                    log("skip ad: pressed just before the button was in place");
+                    self.on_skip_reach();
+                } else if self.skip_pointed == Some(target) && shown {
+                    self.point_at_skip(target);
+                } else if self.skip_pressed.is_none_or(|(s, _)| s != target) {
+                    // Pressed again meanwhile, the first press still counts: the wait never restarts.
                     log(format!("skip ad -> {} (its own Skip button)", target.key()));
                     self.page_cmd(target, "skipAd", None);
                     self.skip_pressed = Some((target, Instant::now()));
-                } else {
-                    log(format!("skip ad: {} offers no skip now", target.key()));
                 }
             }
             FrameCmd::Replay { svc, link } => {
@@ -1204,6 +1307,7 @@ impl App {
                 }
                 self.like(svc, q);
             }
+            FrameCmd::LikeSong { svc, from, title, artist, q } => self.like_song(svc, from, &title, &artist, q),
             FrameCmd::LikePick { id, idx } => self.like_pick(id, idx),
             FrameCmd::LikeClose => {
                 if self.close_likes() {
@@ -1221,6 +1325,8 @@ impl App {
             FrameCmd::Expand => {
                 self.show_main();
             }
+            FrameCmd::SkipRoom(at) => self.on_skip_room(from_mini, at),
+            FrameCmd::SkipReach => self.on_skip_reach(),
             FrameCmd::Drag => {
                 if let Some(m) = &self.mini {
                     let _ = m.window.drag_window();
@@ -1312,6 +1418,10 @@ impl App {
                 let fx = self.player.set_ad_mute(value);
                 self.apply(fx);
             }
+            "discord" => {
+                self.presence = Presence::default();
+                self.discord.set_on(value);
+            }
             "miniOnTop" => {
                 if let Some(m) = &self.mini {
                     m.window.set_always_on_top(value);
@@ -1392,6 +1502,10 @@ impl App {
     }
 
     pub fn close_mini(&mut self) {
+        if self.skip.shown.get().is_some_and(|s| s.place == crate::skip::Place::Mini) {
+            self.take_back_skip();
+        }
+        self.skip.forget_mini();
         if self.mini.take().is_some() {
             log("mini player closed");
         }

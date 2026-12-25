@@ -115,13 +115,14 @@
           <span class="switches"><template data-each><label data-svc="{svc}"><span class="disc" aria-hidden="true"></span><span class="n">{name}</span><input type="checkbox" data-service="{svc}"></label></template></span>
         </div>
         <label class="row"><span><b>Restyle pages</b><small>A light touch on each service's page: thin scrollbars, clearer focus rings.</small></span><input type="checkbox" data-setting="theme"></label>
-        <label class="row"><span><b>Mute ads</b><small>Mutes a service while it plays an ad. The ad still plays. Duetport never skips or blocks an ad by itself. Skip ad shows only when the service offers its own Skip button, and brings that button to you. May be against the services' terms.</small></span><input type="checkbox" data-setting="adMute"></label>
+        <label class="row"><span><b>Mute ads</b><small>Mutes a service while it plays an ad. The ad still plays. Duetport never skips or blocks an ad by itself. When an ad can be skipped, the service's own Skip button comes to the dock for you to press. May be against the services' terms.</small></span><input type="checkbox" data-setting="adMute"></label>
         <label class="row"><span><b>Listening history</b><small>Remembers what you play, for Jump back in and Your listening on Home. Kept only on this PC, never sent anywhere.</small></span><input type="checkbox" data-setting="history"></label>
         <div class="row buttons">
           <span><b>Clear listening history</b><small id="history-count">Deletes every play Duetport has recorded.</small></span>
           <span class="btns"><button class="ghost" id="clear-history">Clear</button></span>
         </div>
         <label class="row"><span><b>Song pop-ups</b><small>When the song changes while Duetport is minimised, in the tray or behind other windows, Windows shows a small notice with the song. The artwork is fetched from the service's own image server to show it.</small></span><input type="checkbox" data-setting="songPopup"></label>
+        <label class="row"><span><b>Discord status</b><small>Shows the song playing on your Discord profile, where other people can see it: title, artist, album, cover and which service. Needs the Discord app running on this PC. It goes away when you pause and during ads.</small><small id="discord-link" role="status" hidden></small></span><input type="checkbox" data-setting="discord"></label>
         <label class="row"><span><b>Close button hides to tray</b><small>Keep playing after closing the window. Quit from the tray icon.</small></span><input type="checkbox" data-setting="closeToTray"></label>
         <label class="row"><span><b>Mini player stays on top</b><small>Keep the mini player above other windows.</small></span><input type="checkbox" data-setting="miniOnTop"></label>
         <label class="row"><span><b>Check for updates</b><small>Once a day, asks GitHub whether a newer release exists. Nothing is downloaded by itself.</small></span><input type="checkbox" data-setting="updateCheck"></label>
@@ -145,8 +146,9 @@
         <template data-each><button class="heart" data-svc="{svc}" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 20.2l-1.1-1C6.3 15 3.3 12.3 3.3 8.9A4.5 4.5 0 0 1 7.8 4.4c1.6 0 3.1.7 4.2 2 1.1-1.3 2.6-2 4.2-2a4.5 4.5 0 0 1 4.5 4.5c0 3.4-3 6.1-7.6 10.3z"/></svg></button></template>
       </div>
       <span id="ad-badge" class="badge" hidden>Ad</span>
-      <button id="skip-ad" class="skip" type="button" hidden title="Skip with the service's own Skip button">Skip ad
-        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M5 5.5L13.5 12L5 18.5zM14 5.5L22.5 12L14 18.5z" transform="translate(-1.5 0)"/></svg></button>
+      <button id="skip-ad" class="skip" type="button" hidden title="Skip this ad with the service's own button">
+        <span>Skip ad</span>
+        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M3 5.4c0-1.2 1.2-1.8 2.1-1.2L18 12L5.1 19.8c-.9.6-2.1 0-2.1-1.2zM19 5a1 1 0 0 1 2 0v14a1 1 0 0 1-2 0z"/></svg></button>
     </div>
     <div class="transport">
       <div class="buttons">
@@ -193,6 +195,9 @@
     <div class="lp-txt"><h3 id="lp-title">Like on Spotify</h3><p id="lp-for"></p></div>
     <button id="lp-close" class="round" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
   </header>
+  <div id="lp-tabs" class="lp-tabs" role="group" aria-label="Service to like it on">
+    <template data-each><button type="button" data-svc="{svc}" aria-pressed="false"><i class="dot" aria-hidden="true"></i>{short}</button></template>
+  </div>
   <form id="lp-form" class="lp-form" role="search"><input id="lp-q" type="search" autocomplete="off" spellcheck="false" aria-label="Search for"><button type="submit" class="lp-go">Search</button></form>
   <p id="lp-status" class="lp-status" aria-live="polite"></p>
   <div id="lp-list" class="lp-list" role="list"></div>

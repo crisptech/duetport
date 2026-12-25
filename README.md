@@ -20,11 +20,11 @@ copied: playback, ads and account limits are exactly what the services' own webs
 
 ![Searching three services at once (shown with the built-in test pages)](docs/screenshots/search.png)
 
-![The Spotify view while YouTube Music plays a skippable ad: Skip ad in the dock (shown with the built-in test pages)](docs/screenshots/main.png)
+![The Spotify view while YouTube Music plays a skippable ad: the page's own Skip button in the dock (shown with the built-in test pages)](docs/screenshots/main.png)
 
 ![The queue beside Spotify's page: songs from different services, playing one after another (shown with the built-in test pages)](docs/screenshots/queue.png)
 
-![Liking a YouTube Music song on Spotify: the other services' hearts slide out beside the playing one's, and the green heart lists Spotify's top matches to pick from (shown with the built-in test pages)](docs/screenshots/likes.png)
+![Liking a song from Home: its heart lists the top matches, two of them liked here, with a button for every service that is on (shown with the built-in test pages)](docs/screenshots/likes.png)
 
 ![The lyrics beside Spotify's page, with the line being sung lit (shown with the built-in test pages and made-up lyrics)](docs/screenshots/lyrics.png)
 
@@ -56,10 +56,11 @@ copied: playback, ads and account limits are exactly what the services' own webs
   service that is playing: red for YouTube Music, green for Spotify, orange for SoundCloud. It
   likes the song there (the site's own like button). Point at it and the other services' hearts
   slide out to its left. Each looks the song up in its service and lists the top 5 song matches; you
-  pick which one to like (or change the search words), so a song you hear on YouTube Music can land
-  in your Spotify Liked Songs, and any other way round. A heart is filled when the song is liked
+  like the right one, or several (or change the search words), so a song you hear on YouTube Music can
+  land in your Spotify Liked Songs, and any other way round. A heart is filled when the song is liked
   there. Duetport never likes anything you did not pick and never removes a like; to unlike, use
-  the service itself. The mini player has the same heart.
+  the service itself. The mini player has the same heart. The songs on Home and in the search
+  results have one too, for every service that is on.
 - **One queue for all services.** Queue songs from YouTube Music, Spotify and SoundCloud in any mix and
   they play one after another, each in its own service: near the end of a song Duetport pauses
   it (0.1 to 0.2 s early, so the service does not start a song of its own) and starts the next one
@@ -84,13 +85,18 @@ copied: playback, ads and account limits are exactly what the services' own webs
 - **Song pop-ups (optional, off by default).** When the song changes while Duetport is minimised,
   in the tray or behind other windows, Windows shows a small silent notice with the song, its
   artist and artwork. Click it to bring Duetport back. Never for ads.
+- **Discord status (optional, off by default).** Your Discord profile shows "Listening to Duetport"
+  with the song, artist, album, cover, progress and which service it plays on. Needs the Discord
+  app running on the same PC (not Discord in a browser). It goes away when you pause, during ads
+  and when you quit. Settings says whether Discord was found.
 - **Says when a service can't load.** If a service's page can't be reached (offline, blocked),
   Duetport says so with a **Try again** button instead of showing a blank page or "Loading".
-- **Skip ad, only when YouTube offers it.** When a YouTube Music ad shows its own Skip button, the
-  dock (and the mini player) shows **Skip ad**, so you notice it from any view. Clicking it tries
-  YouTube's Skip button; YouTube currently ignores presses that do not come from you, so Duetport
-  then brings up the YouTube Music page with the ad and you press Skip there. When the ad is over
-  you are back where you were. Duetport never skips or blocks an ad by itself. No skippable
+- **Skip ad, only when YouTube offers it.** When a YouTube Music ad can be skipped, YouTube's own Skip
+  button appears in the dock, or in the mini player while the main window is hidden or behind another
+  one. Press it and the ad is over, without leaving what you were looking at. With the YouTube Music
+  page on screen, the button moves into the dock when your pointer reaches Skip ad there; the page
+  holds still for that moment. YouTube only takes a skip that you press yourself, so Duetport never
+  skips or blocks an ad by itself. No skippable
   ads were seen on Spotify's or SoundCloud's free tiers, so the button does not show there.
 - **One at a time.** Starting playback in one service pauses the others.
 - **Media keys and Windows media controls.** One entry, named Duetport, follows whichever service
@@ -152,8 +158,9 @@ The installer is not code-signed yet, so Windows SmartScreen may warn the first 
 - **The heart** (next to the song in the dock and the mini player): press it to like the song in
   the service that plays it. Point at it, or reach it with Tab, and the other services' hearts
   slide out to its left; on a touch screen the first tap does that and a second tap likes. Press another
-  service's heart to see its top 5 matches for the song, then click **Like** on the right one. Change the words and press **Search** if the right
-  song is not listed. Esc, the X or a click outside closes the list.
+  service's heart to see its top 5 matches for the song, then click **Like** on the right one, or on several: the list stays open. Change the words and press **Search** if the right
+  song is not listed. The buttons at the top of the list switch to another service. Esc, the X or a click outside closes the list.
+- **Like a song on Home or in the results**: point at it and press its heart, then pick the service at the top of the list.
 - **Queue**: press **+** next to a song in the search results (or Shift+Enter on it), the **+** in
   the dock or the mini player for the song playing, or the round **+** that shows on a song row
   when you point at it inside a service's page. The queue button in the dock (with the count)
@@ -173,7 +180,7 @@ The installer is not code-signed yet, so Windows SmartScreen may warn the first 
   would see there. Each service shows its newest results as soon as it has them, so the faster one
   may be a step ahead. Esc clears the box; Esc again goes back to the service you were in.
 - **Settings** (bottom of the sidebar): which services are on, restyle, mute ads, listening history (with Clear
-  history), song pop-ups, close to tray, mini player on top, update check, and buttons to reload
+  history), song pop-ups, Discord status, close to tray, mini player on top, update check, and buttons to reload
   a service.
 - If a sign-in ends on a "There was an issue" page, click **Settings > Reload a service** and
   sign in again from the service's home page.
@@ -220,6 +227,10 @@ duetport [options]
   from the service's own image server (YouTube's, Spotify's or SoundCloud's, the same picture the page shows),
   because Windows only shows local pictures in notifications. The last 8 are kept in the `cache`
   folder. Everything else is the services' own pages talking to their own servers.
+- Discord status is off until you turn it on, because other people see it. While it is on, Duetport
+  gives the Discord app on this PC the playing song's title, artist, album, service, times and
+  the web address of its cover, and Discord shows them on your profile. With it off, Duetport does
+  not contact Discord at all. It never uses your Discord sign-in.
 - Ads are never blocked or skipped by Duetport. The optional setting only mutes a service while
   it plays an ad, and Skip ad only shows when YouTube offers its own Skip button and acts only
   when you click.
@@ -255,4 +266,5 @@ service's own media data), `assets/themes`, `assets/fixture` (test stand-ins for
 
 ## License
 
-[MIT](LICENSE) © Crisp Tech
+[MIT](LICENSE) © Crisp Tech. The licenses of the code built into Duetport are in
+[THIRD-PARTY.md](THIRD-PARTY.md), which the installer also puts next to the program.

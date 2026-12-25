@@ -1,5 +1,6 @@
 //! Embeds the icon and version information, so Windows (task bar, media controls, file
-//! properties) shows "Duetport" instead of the exe's file name.
+//! properties) shows "Duetport" instead of the exe's file name, and the manifest that tells Windows
+//! which versions the app is made for.
 
 use std::{env, fs, path::PathBuf};
 
@@ -10,9 +11,11 @@ fn main() {
     let (a, b, c) = (parts[0], parts[1], parts[2]);
     let icon = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../assets/icon.ico");
     let icon = icon.to_string_lossy().replace('\\', "/");
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("duetport.manifest").to_string_lossy().replace('\\', "/");
     let rc = format!(
         r#"#include <winver.h>
 1 ICON "{icon}"
+1 24 "{manifest}"
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION {a},{b},{c},0
 PRODUCTVERSION {a},{b},{c},0
@@ -44,5 +47,6 @@ END
     fs::write(&out, rc).unwrap();
     embed_resource::compile(&out, embed_resource::NONE).manifest_optional().unwrap();
     println!("cargo:rerun-if-changed=../../assets/icon.ico");
+    println!("cargo:rerun-if-changed=duetport.manifest");
     println!("cargo:rerun-if-changed=build.rs");
 }

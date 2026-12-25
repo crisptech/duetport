@@ -25,6 +25,8 @@ pub struct Settings {
     pub history: bool,
     /// A Windows notification when the song changes while Duetport's window is out of sight.
     pub song_popup: bool,
+    /// Show the song playing as the user's Discord status. Off by default: other people see it.
+    pub discord: bool,
     /// Duetport's own volume for each service, 0 to 2 (above 1 the page's sound is boosted),
     /// on top of the site's own slider.
     pub ytm_volume: f64,
@@ -61,6 +63,7 @@ impl Default for Settings {
             mini_on_top: true,
             history: true,
             song_popup: false,
+            discord: false,
             ytm_volume: 1.0,
             spotify_volume: 1.0,
             soundcloud_volume: 1.0,
@@ -86,6 +89,7 @@ impl Settings {
             "miniOnTop" => self.mini_on_top = value,
             "history" => self.history = value,
             "songPopup" => self.song_popup = value,
+            "discord" => self.discord = value,
             _ => return false,
         }
         true
@@ -304,6 +308,8 @@ mod tests {
         assert!(s.set_flag("history", false) && !s.history);
         assert!(!s.song_popup, "song pop-ups off by default");
         assert!(s.set_flag("songPopup", true) && s.song_popup);
+        assert!(!s.discord, "Discord status off by default");
+        assert!(s.set_flag("discord", true) && s.discord);
         assert!(!s.set_flag("lastService", true));
     }
 }

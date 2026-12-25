@@ -354,9 +354,141 @@
   const checkAd = () => {
     let a = false;
     try { a = !!SVC.adHint(); } catch (_) { a = false; }
-    if (a !== lastAd) { lastAd = a; post('ad', { active: a }); }
+    if (a !== lastAd) { const over = lastAd; lastAd = a; post('ad', { active: a }); if (over && ringTick) placeRing(); }
     const s = a && !!skipButton();
     if (s !== lastSkip) { lastSkip = s; post('adskip', { skippable: s }); }
+    skipSpot(s ? skipButton() : null);
+  };
+  // Where the site's own Skip button is, in physical pixels, while a press there reaches it: the app
+  // shows that part of the page in its dock, so the user presses the real button from anywhere. The
+  // page never moves or presses it.
+  let lastSpot = null, lastLabel = null, spotTick = 0;
+  function skipSpot(b) {
+    let at = null;
+    if (b) {
+      const r = b.getBoundingClientRect(), k = devicePixelRatio;
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      const inside = r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+      if (inside && top && (top === b || b.contains(top))) at = { x: Math.round(r.left * k), y: Math.round(r.top * k), w: Math.round(r.width * k), h: Math.round(r.height * k) };
+    }
+    if (b && slotUntil === Infinity) dress(b, at);
+    const label = b ? (b.textContent || '').replace(/\s+/g, ' ').trim() : lastLabel;
+    if (label !== lastLabel) { lastLabel = label; post('skiplabel', { text: label }); }
+    const s = at && [at.x, at.y, at.w, at.h].join();
+    if (s !== lastSpot) { lastSpot = s; post('skipspot', at); }
+    // While it is up: notice at once that it moved, or that the ad is over.
+    if (b && !spotTick) spotTick = setInterval(checkAd, 100);
+    if (!b && spotTick) { clearInterval(spotTick); spotTick = 0; }
+  }
+  // While only that button is on show, a press that lands beside it (the second one of a double
+  // click, after the button is gone) must not reach the player, which would pause the song.
+  // It counts for half a second more once the button has gone back: on a busy PC that second
+  // press can arrive after it.
+  let slotUntil = 0;
+  for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'wheel', 'mousemove', 'pointermove']) {
+    window.addEventListener(t, (e) => {
+      if (performance.now() >= slotUntil || !e.isTrusted) return;
+      const b = lastAd && skipButton();
+      const on = b && (e.target === b || b.contains(e.target));
+      if (on && t !== 'contextmenu' && t !== 'wheel') return;
+      e.stopImmediatePropagation();
+      if (e.cancelable) e.preventDefault();
+    }, { capture: true, passive: false });
+  }
+  // In a player the site's button looks like Duetport's own Skip ad, which it takes the place of: the
+  // same solid pill. It stays the site's button, with its words, in its place and size; only its
+  // colors change, and what makes it see-through (YouTube fades it after a few seconds). Around its
+  // round ends comes the player's own color instead of the video.
+  let undressing = 0, dressed = null, dressing = null, frameHost = null, sides = ['#26262f', '#26262f'];
+  const MARK = 'data-duetport-skip';
+  // The button may stand between two pixels, the player's place for it never does: this moves its words by the rest.
+  const pad = (y, x) => [y, -x, -y, x].map((v) => Math.max(0, 2 * v).toFixed(3) + 'px').join(' ');
+  function dress(b, at) {
+    if (!at || (dressed === b && b.hasAttribute(MARK))) return;
+    undress();
+    dressed = b;
+    const r = b.getBoundingClientRect(), k = devicePixelRatio, B = '[' + MARK + '=b][' + MARK + ']';
+    if (!dressing) { dressing = new CSSStyleSheet(); document.adoptedStyleSheets = document.adoptedStyleSheets.concat(dressing); }
+    dressing.replaceSync('[' + MARK + '=up][' + MARK + ']{opacity:1!important;filter:none!important;transition:none!important;animation:none!important}'
+      + B + '{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:6px!important;box-sizing:border-box!important;'
+      + 'width:' + r.width + 'px!important;height:' + r.height + 'px!important;min-width:0!important;padding:' + pad(at.y / k - r.top, at.x / k - r.left) + '!important;border:0!important;will-change:transform!important;border-radius:999px!important;'
+      + 'background:#ffcf7a!important;color:#1c1608!important;box-shadow:0 0 0 1px #ffcf7a!important;outline:none!important;opacity:1!important;filter:none!important;cursor:pointer!important;'
+      + 'font:650 12.5px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif!important;letter-spacing:normal!important;white-space:nowrap!important;text-shadow:none!important;text-transform:none!important;transition:none!important;animation:none!important}'
+      + B + ' *{margin:0!important;padding:0!important;color:inherit!important;font:inherit!important;letter-spacing:inherit!important;text-shadow:none!important;background:none!important;opacity:1!important;width:auto!important;height:auto!important;min-width:0!important;transition:none!important;animation:none!important}'
+      + B + '>*{display:inline-flex!important;align-items:center!important}'
+      + B + ' svg{width:14px!important;height:14px!important;display:block!important}' + B + ' svg *{fill:currentColor!important}');
+    b.setAttribute(MARK, 'b');
+    for (let e = b.parentElement; e && e !== document.body; e = e.parentElement) if (getComputedStyle(e).opacity !== '1') e.setAttribute(MARK, 'up');
+    if (!frameHost) {
+      frameHost = document.createElement('div');
+      for (const [n, v] of [['position', 'fixed'], ['z-index', '2147483647'], ['margin', '0'], ['padding', '0'], ['pointer-events', 'none'], ['line-height', '0']]) frameHost.style.setProperty(n, v, 'important');
+      frameHost.setAttribute('aria-hidden', 'true');
+    }
+    const root = frameHost.shadowRoot || frameHost.attachShadow({ mode: 'open' });
+    // One half in the color left of it, the other in the one on the right.
+    root.replaceChildren(...sides.map((c, i) => {
+      const e = document.createElement('div');
+      for (const [n, v] of [['position', 'absolute'], ['inset', '0'], ['border-radius', '999px'], ['box-shadow', '0 0 0 40px ' + c], ['clip-path', i ? 'inset(-40px -40px -40px 50%)' : 'inset(-40px 50% -40px -40px)']]) e.style.setProperty(n, v);
+      return e;
+    }));
+    for (const [n, v] of [['left', at.x], ['top', at.y], ['width', at.w], ['height', at.h]]) frameHost.style.setProperty(n, v / k + 'px', 'important');
+    document.documentElement.appendChild(frameHost);
+  }
+  function undress() {
+    if (!dressed) return;
+    dressed = null;
+    document.querySelectorAll('[' + MARK + ']').forEach((e) => e.removeAttribute(MARK));
+    if (frameHost) frameHost.remove();
+  }
+  function skipSlot(a) {
+    if (a && a.on) {
+      slotUntil = Infinity;
+      clearTimeout(undressing);
+      undress(); // the player's colors may be others now
+      sides = [a.left || sides[0], a.right || sides[1]];
+      checkAd();
+      requestAnimationFrame(() => requestAnimationFrame(() => post('skipready', {})));
+    } else {
+      if (slotUntil === Infinity) slotUntil = performance.now() + (a && a.now ? 0 : 500);
+      // The page goes back to its place first; seen changing here, the button would flicker.
+      clearTimeout(undressing);
+      undressing = setTimeout(undress, 60);
+    }
+    if (ringTick) placeRing(); // only the ad it was asked for has a ring
+  }
+  // Skip ad was pressed with the keyboard, or while the button could not come to the player: a ring
+  // around the site's own Skip button shows where to press. It is drawn over the page, lets every
+  // click through and follows the button until the ad is over. After a press on Skip ad
+  // the button also gets the keyboard focus, so Enter works.
+  const RING = 5;
+  let ringHost = null, ringTick = 0;
+  const placeRing = () => {
+    const b = lastAd && skipButton();
+    if (!lastAd) { clearInterval(ringTick); ringTick = 0; }
+    const r = b && b.getBoundingClientRect();
+    const st = ringHost.style, on = !!r && r.width > 0 && slotUntil !== Infinity; // not while the button is in a player
+    st.setProperty('display', on ? 'block' : 'none', 'important');
+    if (!on) return;
+    for (const [k, v] of [['left', r.left - RING], ['top', r.top - RING], ['width', r.width + 2 * RING], ['height', r.height + 2 * RING]]) st.setProperty(k, v + 'px', 'important');
+  };
+  const pointAtSkip = (focus) => {
+    const b = lastAd && skipButton();
+    if (!b) return;
+    if (!ringHost) {
+      ringHost = document.createElement('div');
+      for (const [k, v] of [['position', 'fixed'], ['z-index', '2147483646'], ['margin', '0'], ['padding', '0'], ['pointer-events', 'none'], ['display', 'none']]) ringHost.style.setProperty(k, v, 'important');
+      ringHost.setAttribute('aria-hidden', 'true');
+      const root = ringHost.attachShadow({ mode: 'closed' });
+      const sh = new CSSStyleSheet();
+      sh.replaceSync(':host{all:initial}div{box-sizing:border-box;width:100%;height:100%;border-radius:999px;border:3px solid #ffce73;box-shadow:0 0 0 3px rgba(0,0,0,.55),0 0 22px 6px rgba(255,206,115,.55)}'
+        + '@media (prefers-reduced-motion:no-preference){div{animation:p 1s ease-in-out infinite}@keyframes p{50%{transform:scale(1.06)}}}');
+      root.adoptedStyleSheets = [sh];
+      root.appendChild(document.createElement('div'));
+      document.documentElement.appendChild(ringHost);
+    }
+    if (focus) { try { b.focus({ preventScroll: true }); } catch (_) { /* not focusable */ } }
+    placeRing();
+    if (!ringTick) ringTick = setInterval(placeRing, 100);
   };
   // ---- Likes --------------------------------------------------------------------------------
   // Only the user's click on a heart presses a like button, and only one that is not pressed
@@ -858,10 +990,12 @@
       case 'seek': if (arg) seekTo(Number(arg.t)); break;
       // The user pressed Skip ad: press the site's own Skip button, only if it is up right now.
       case 'skipAd': { const b = lastAd && skipButton(); if (b) b.click(); break; }
+      case 'skipPoint': pointAtSkip(!(arg && arg.focus === false)); break;
+      case 'skipSlot': skipSlot(arg); break;
       // Play a track again from its own link (Jump back in).
       case 'open': if (arg && typeof arg.link === 'string' && SVC.play) { try { SVC.play(arg.link); } catch (_) { /* page changed */ } } break;
       case 'resend':
-        lastMeta = ''; lastActions = ''; lastAd = null; lastSkip = null; lastSigned = undefined; lastPicks = ''; lastLiked = undefined;
+        lastMeta = ''; lastActions = ''; lastAd = null; lastSkip = null; lastSpot = null; lastSigned = undefined; lastPicks = ''; lastLiked = undefined;
         sendMeta(); sendActions(); sendPlayback(true); checkAd(); checkAccount(); checkLiked(); applyTheme();
         break;
     }
