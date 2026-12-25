@@ -332,6 +332,17 @@
       const head = /^\/album\//.test(location.pathname) && document.querySelector('main [data-testid="entity-header"]');
       return { row, link: a.getAttribute('href'), title, artist, art: imgOf(row) || (head ? imgOf(head) : null) };
     },
+    // The album or playlist page on screen. Only some of its rows are drawn at a time; each says
+    // its place in the list, and the list says how long it is (counting its heading).
+    listPage() {
+      if (!/^\/(album|playlist)\/|^\/collection\/tracks/.test(location.pathname)) return null;
+      const main = document.querySelector('main');
+      const grid = main && main.querySelector('[role="grid"][aria-rowcount]');
+      if (!grid) return null;
+      const n = Number(grid.getAttribute('aria-rowcount')) - 1;
+      const at = (row) => { const e = row.closest('[aria-rowindex]') || row.querySelector('[aria-rowindex]'); return e ? Number(e.getAttribute('aria-rowindex')) : null; };
+      return { title: t((main.querySelector('[data-testid="entity-header"] h1') || main.querySelector('h1') || {}).textContent), total: n > 0 ? n : null, at, rows: () => grid.querySelectorAll('[role="row"]') };
+    },
     open(it) {
       if ((it.kind === 'song' || it.kind === 'episode') && it.play && it.play.isConnected) { it.play.click(); return; }
       if (it.a && it.a.isConnected) { it.a.click(); return; }

@@ -17,6 +17,7 @@ use duetport_core::{
     likes::{self, Status as LikeStatus},
     lyrics::Status as LyStatus,
     protocol::FrameCmd,
+    queue::NewItem,
     search::{Hit, Kind, Status},
     settings::Settings,
 };
@@ -330,6 +331,14 @@ const BOOST_PROBE: &str = "(function(){var a=document.querySelector('#player aud
 const BOOST_CTX_PROBE: &str = "(function(){var a=document.querySelector('#player audio');return [window.__duetport.sound(a).ctx,!a.paused]})()";
 /// The level a page runs at, in percent, once it is a new document (`__old` marks the one before).
 const RELOADED_LEVEL_PROBE: &str = "window.__old||!window.__duetport?-1:Math.round(window.__duetport.sound(null).level*100)";
+/// In the smallest window: every card whole, the mixes heading in sight, play buttons of 32 px or more.
+const SLIM_PROBE: &str = "(function(){var s=document.getElementById('scroll');s.scrollTop=0;var r=function(e){return e.getBoundingClientRect()},end=r(s).bottom,\
+d=[...document.querySelectorAll('.deck:not([hidden])')],b=d.map(function(x){return r(x.querySelector('.deck-play'))});\
+return [d.length===3&&d.every(function(x){return r(x).height>0&&r(x).bottom<=end}),r(document.getElementById('mixes-h')).bottom<=end,b.every(function(x){return x.width>=32&&x.height>=32})]})()";
+/// Home's play symbols: how many are easy enough to see on their button (contrast 3:1 or more).
+const PLAY_CONTRAST_PROBE: &str = "(function(){var L=function(c){return c.match(/[\\d.]+/g).slice(0,3).map(function(x){x/=255;return x<=.03928?x/12.92:Math.pow((x+.055)/1.055,2.4)}).reduce(function(a,x,i){return a+x*[.2126,.7152,.0722][i]},0)};return [].slice.call(document.querySelectorAll('.deck-play')).filter(function(e){var c=getComputedStyle(e),a=L(c.color),b=L(c.backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=3}).length})()";
+/// How far a very long title in Top songs pushes its row out of the card (px).
+const LONG_TITLE_PROBE: &str = "(function(){var l=document.getElementById('st-songs'),k=l.cloneNode(true),li=document.createElement('li'),t=document.createElement('span'),g=document.createElement('button'),n=document.createElement('span');g.className='go';g.textContent=new Array(40).join('very long ');t.className='t';t.appendChild(g);n.className='n';n.textContent='9 plays';li.append(t,n);var h=document.getElementById('week-shelf'),was=h.hidden;h.hidden=false;l.appendChild(li);var r=Math.max(0,Math.round(n.getBoundingClientRect().right-l.closest('.card').getBoundingClientRect().right));li.remove();h.hidden=was;return r})()";
 /// The dock's volume sliders.
 const VOLUME_UI_PROBE: &str = "['ytm','spotify'].map(function(k){return document.querySelector('.vol[data-svc='+k+'] input').value})";
 /// The stand-in's audio position, in seconds.
@@ -444,7 +453,7 @@ const ADD_PROBE: &str = "[document.querySelectorAll('.col[data-svc=ytm] .add').l
 const QPANEL_PROBE: &str = "[!document.getElementById('queue').hidden, document.body.classList.contains('q-beside'), document.querySelectorAll('#q-list .q-row').length]";
 /// Hovers the first song row of a service page and presses Duetport's own button on it, as a
 /// person does. Returns the row's title, or why not.
-const INPAGE_PROBE: &str = "(function(){var r=document.querySelector('ytmusic-responsive-list-item-renderer .title a[href^=\"watch\"], main [role=row] a[href^=\"/track/\"]');if(!r)return 'no row';\
+const INPAGE_PROBE: &str = "(function(){var r=Array.prototype.find.call(document.querySelectorAll('ytmusic-responsive-list-item-renderer .title a[href^=\"watch\"], main [role=row] a[href^=\"/track/\"]'),function(e){return e.getClientRects().length});if(!r)return 'no row';\
 r.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,composed:true}));\
 var h=Array.prototype.find.call(document.documentElement.children,function(e){return e.style.getPropertyValue('z-index')==='2147483647'});\
 if(!h||h.style.getPropertyValue('display')!=='block')return 'no button';h.dispatchEvent(new MouseEvent('click',{bubbles:true,composed:true}));return r.textContent.trim()})()";
@@ -452,12 +461,12 @@ if(!h||h.style.getPropertyValue('display')!=='block')return 'no button';h.dispat
 fn steps() -> Vec<Step> {
     vec![
         Step {
-            name: "frame and both service pages load",
+            name: "frame and all service pages load",
             timeout_ms: 30_000,
             action: nothing,
             check: |a, _, _| {
-                ok_if(a.frame_ready && a.player.get(Svc::Ytm).loaded && a.player.get(Svc::Spotify).loaded, || {
-                    format!("frame={} ytm={} spotify={}", a.frame_ready, a.player.get(Svc::Ytm).loaded, a.player.get(Svc::Spotify).loaded)
+                ok_if(a.frame_ready && Svc::ALL.iter().all(|s| a.player.get(*s).loaded), || {
+                    format!("frame={} pages={:?}", a.frame_ready, Svc::ALL.map(|s| a.player.get(s).loaded))
                 })
             },
         },
@@ -1118,6 +1127,12 @@ fn steps() -> Vec<Step> {
             check: |a, c, ms| probe_until(&a.frame, a, c, ms, "short", SHORT_PROBE, "[true,true]"),
         },
         Step {
+            name: "there Home shows every service's card whole, with your mixes in sight below them",
+            timeout_ms: 5_000,
+            action: |a, _, _| eval_into(&a.frame, a, "slim", SLIM_PROBE),
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "slim", SLIM_PROBE, "[true,true,true]"),
+        },
+        Step {
             name: "back at 1280 x 820 the rail labels return",
             timeout_ms: 5_000,
             action: |a, _, _| {
@@ -1333,6 +1348,20 @@ fn steps() -> Vec<Step> {
             },
         },
         Step {
+            name: "and leaves the title 100 px or more next to all its buttons",
+            timeout_ms: 3_000,
+            action: |a, _, c| {
+                c.scripts.remove("miniRoom");
+                if let Some(m) = &a.mini {
+                    let _ = m.view.evaluate_script("document.querySelectorAll('.qadd').forEach(function(b){b.hidden=false})");
+                }
+            },
+            check: |a, c, ms| {
+                let m = a.mini.as_ref().ok_or("closed")?;
+                probe_until(&m.view, a, c, ms, "miniRoom", "document.getElementById('title').parentElement.clientWidth>=100", "true")
+            },
+        },
+        Step {
             name: "mini player closes",
             timeout_ms: 3_000,
             action: |a, t, _| a.handle(FrameCmd::Mini(false), false, t),
@@ -1436,7 +1465,11 @@ fn steps() -> Vec<Step> {
         Step {
             name: "picking a Spotify song plays it there, pauses YouTube Music, closes search",
             timeout_ms: 8_000,
-            action: |a, t, c| pick_first(a, t, c, Svc::Spotify, Kind::Song, 1),
+            action: |a, t, c| {
+                // Its 30 s song must not end (and the next one start) just as this one does.
+                a.page_cmd(Svc::Ytm, "seek", Some(json!({ "t": 2.0 })));
+                pick_first(a, t, c, Svc::Spotify, Kind::Song, 1);
+            },
             check: |a, c, _| {
                 let want = c.stash.get("want").cloned().unwrap_or_default();
                 let sp = a.player.get(Svc::Spotify);
@@ -3189,8 +3222,507 @@ fn discord_steps() -> Vec<Step> {
     ]
 }
 
+/// How Home looks where a stylesheet slip is easily missed.
+fn look_steps() -> Vec<Step> {
+    vec![Step {
+        name: "Home: the play symbols stand out on every service's color, and a long title keeps its row in the card",
+        timeout_ms: 5_000,
+        action: |a, _, c| {
+            c.scripts.remove("lookC");
+            c.scripts.remove("lookT");
+            a.set_home_open(true);
+        },
+        check: |a, c, ms| {
+            probe_until(&a.frame, a, c, ms, "lookC", PLAY_CONTRAST_PROBE, "3")?;
+            probe_until(&a.frame, a, c, ms, "lookT", LONG_TITLE_PROBE, "0")
+        },
+    }]
+}
+
+/// The open mix as the window shows it: [name, its rows, the first row's song, shown].
+const MIX_PROBE: &str = "(function(){var r=document.querySelectorAll('#mix-list .q-row');return [document.getElementById('mix-name').value,document.querySelectorAll('#mix-list .q-row .rowheart').length,r.length?r[0].querySelector('.t').textContent:'',!document.getElementById('mix-view').hidden&&document.getElementById('home-body').hidden]})()";
+/// The dock while a mix is being filled: [its name, the button's word, the sleep button gone, the + says the mix].
+const MIX_MODE_PROBE: &str = "(function(){var g=function(i){return document.getElementById(i)};return [g('mode').hidden?'':g('mode-what').textContent,g('mode-end').textContent,g('sleep-btn').offsetParent===null,g('q-add').title.indexOf('to \"')>0]})()";
+/// The "Add to a mix" list: [shown, mixes in it, marked as having the song, the page offered].
+const MIX_PICK_PROBE: &str = "(function(){var g=function(i){return document.getElementById(i)};return [!g('mix-pick').hidden,g('mp-list').children.length,g('mp-list').querySelectorAll('.liked').length,g('mp-page').hidden?'':g('mp-page-t').textContent]})()";
+/// Anything of the open mix, or of the dock, that sticks out of the window or its own card.
+const MIX_FITS_PROBE: &str = "(function(){var out=[],w=innerWidth;document.querySelectorAll('#mix-view button,#mix-view input,#bar button,#mode').forEach(function(e){var r=e.getBoundingClientRect();if(r.width&&(r.left<0||r.right>w+0.5))out.push(e.id||e.className)});document.querySelectorAll('.dtools > *,.mutes > *').forEach(function(e,i,a){for(var j=i+1;j<a.length;j++){var x=e.getBoundingClientRect(),y=a[j].getBoundingClientRect();if(x.width&&y.width&&!e.contains(a[j])&&x.right>y.left+0.5&&y.right>x.left+0.5)out.push((e.id||e.className)+' over '+(a[j].id||a[j].className))}});return [w,out.join()]})()";
+
+fn mix_open(a: &App) -> Option<&duetport_core::mixes::Mix> {
+    a.mixes.open().and_then(|id| a.mixes.get(id))
+}
+
+fn mix_titles(a: &App) -> Vec<String> {
+    mix_open(a).map(|m| m.items.iter().map(|i| i.title.clone()).collect()).unwrap_or_default()
+}
+
+fn click(a: &App, id: &str) {
+    let _ = a.frame.evaluate_script(&format!("document.getElementById('{id}').click()"));
+}
+
+/// Opens a stand-in's playlist page of `n` songs on screen.
+fn list_page(a: &mut App, svc: Svc, n: u32) {
+    a.show(svc);
+    let _ = view_of(a, svc).evaluate_script(&format!("window.__fixture.list({n})"));
+}
+
+/// Presses the page on screen in the "Add to a mix" list as soon as it is offered (within 7 s).
+fn press_page(a: &App, name: &str) {
+    let _ = a.frame.evaluate_script(&format!("(function(){{var n=0,w=setInterval(function(){{var b=document.getElementById('mp-page'),on=!document.getElementById('mix-pick').hidden&&!b.hidden&&document.getElementById('mp-page-t').textContent==={name:?};if(on||++n>140){{clearInterval(w);if(on)b.click()}}}},50)}})()"));
+}
+
+/// Offers the page on screen in the "Add to a mix" list, asked again until the page is there.
+fn offered(a: &App, c: &Ctx, ms: u64, want: &str) -> Result<(), String> {
+    ok_if(a.mixes.page.as_ref().is_some_and(|p| p.1 == want), || format!("offered {:?}", a.mixes.page))?;
+    probe_until(&a.frame, a, c, ms, "mixPick", "document.getElementById('mp-page-t').textContent", &format!("{want:?}"))
+}
+
+fn read_mix(a: &App, name: &str, n: usize, note: Option<&str>) -> Result<(), String> {
+    let m = mix_open(a);
+    let ok = a.mixes.reading.is_none() && m.is_some_and(|m| m.name == name && m.items.len() == n && m.items[0].title == "List song 1" && m.items.iter().all(|i| i.artist == "Test tones" || i.svc == Svc::SoundCloud));
+    ok_if(ok && a.mixes.note.as_deref().is_some_and(|s| note.is_some_and(|w| s.contains(w))) == note.is_some(), || {
+        format!("reading {:?}, open {:?}, note {:?}", a.mixes.reading.as_ref().map(|r| r.count), m.map(|m| (&m.name, m.items.len())), a.mixes.note)
+    })
+}
+
+/// Mixes: the user's own playlists across the services.
+fn mix_steps() -> Vec<Step> {
+    vec![
+        Step {
+            name: "mixes: songs from all three services for one",
+            timeout_ms: 12_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::QueueClear, false, t);
+                a.handle(FrameCmd::SearchNow("mixed".into()), false, t);
+            },
+            check: |a, _, _| ok_if(a.queue.items().is_empty() && Svc::ALL.iter().all(|s| hits(a, *s).len() >= 2), || sides(a)),
+        },
+        Step {
+            name: "the queue saved as a mix opens on Home with all its songs, in order",
+            timeout_ms: 5_000,
+            action: |a, t, c| {
+                for s in Svc::ALL {
+                    if let Some(k) = hits(a, s).iter().position(|h| h.kind == Kind::Song) {
+                        queue_hit(a, t, s, k);
+                    }
+                }
+                let songs: Vec<String> = a.queue.songs().into_iter().map(|n| n.title).collect();
+                c.stash.insert("mix", serde_json::to_string(&songs).unwrap());
+                let _ = a.frame.evaluate_script("var q=document.getElementById('q');q.value='';q.dispatchEvent(new Event('input'))");
+                a.handle(FrameCmd::QueuePanel(true), false, t);
+                click(a, "q-save");
+            },
+            check: |a, c, ms| {
+                let want: Vec<String> = c.stash.get("mix").and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+                ok_if(want.len() >= 3 && mix_titles(a) == want && on_home(a), || format!("{:?} want {want:?}", mix_titles(a)))?;
+                let name = mix_open(a).map(|m| m.name.clone()).unwrap_or_default();
+                probe_until(&a.frame, a, c, ms, "mix", MIX_PROBE, &serde_json::to_string(&json!([name, want.len(), want[0], true])).unwrap())
+            },
+        },
+        Step {
+            name: "its name is typed over in the window, and the file on disk has the mix",
+            timeout_ms: 4_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::QueuePanel(false), false, t);
+                let _ = a.frame.evaluate_script("var n=document.getElementById('mix-name');n.value='  Road   trip ';n.dispatchEvent(new Event('change'))");
+            },
+            check: |a, _, _| {
+                let (saved, _) = duetport_core::mixes::Mixes::load(&a.mixes_path);
+                let ok = saved.list().len() == 1 && saved.list()[0].name == "Road trip" && saved.list()[0].items.len() == mix_titles(a).len();
+                ok_if(ok, || format!("{:?}", saved.list().iter().map(|m| (&m.name, m.items.len())).collect::<Vec<_>>()))
+            },
+        },
+        Step {
+            name: "Alt + Down moves a song in the mix, and the keyboard stays on it",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                c.scripts.remove("mixF");
+                c.stash.insert("first", mix_titles(a).first().cloned().unwrap_or_default());
+                let _ = a.frame.evaluate_script("var b=document.querySelector('#mix-list .q-main');b.focus();b.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',altKey:true,bubbles:true}))");
+            },
+            check: |a, c, ms| {
+                let first = c.stash.get("first").cloned().unwrap_or_default();
+                ok_if(!first.is_empty() && mix_titles(a).get(1) == Some(&first), || format!("{:?}", mix_titles(a)))?;
+                probe_until(&a.frame, a, c, ms, "mixF", "document.activeElement.closest('.q-row').querySelector('.num').textContent", "\"2\"")
+            },
+        },
+        Step {
+            name: "Add songs: the dock says so, and its + names the mix",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                c.scripts.remove("mode");
+                click(a, "mix-adding");
+            },
+            check: |a, c, ms| {
+                ok_if(a.mixes.adding().is_some() && a.mixes.adding() == a.mixes.open(), || format!("{:?}", a.mixes.adding()))?;
+                probe_until(&a.frame, a, c, ms, "mode", MIX_MODE_PROBE, r#"["Road trip","Done",true,true]"#)
+            },
+        },
+        Step {
+            name: "now a search result's + adds to the mix, once, and the queue stays as it was",
+            timeout_ms: 4_000,
+            action: |a, t, c| {
+                c.stash.insert("n", format!("{} {}", mix_titles(a).len(), a.queue.items().len()));
+                queue_hit(a, t, Svc::Ytm, 1);
+                queue_hit(a, t, Svc::Ytm, 1);
+                queue_hit(a, t, Svc::Ytm, 0);
+            },
+            check: |a, c, _| {
+                let was: Vec<usize> = c.stash["n"].split(' ').filter_map(|s| s.parse().ok()).collect();
+                ok_if(mix_titles(a).len() == was[0] + 1 && a.queue.items().len() == was[1], || format!("{} and {} were {was:?}", mix_titles(a).len(), a.queue.items().len()))
+            },
+        },
+        Step {
+            name: "so does Duetport's button inside a service's page",
+            timeout_ms: 8_000,
+            action: |a, _, c| {
+                c.scripts.remove("inYtm");
+                c.scripts.remove("said");
+                c.stash.insert("n", format!("{} {}", mix_titles(a).len(), a.queue.items().len()));
+                list_page(a, Svc::Ytm, 12);
+            },
+            check: |a, c, ms| {
+                let was: Vec<usize> = c.stash["n"].split(' ').filter_map(|s| s.parse().ok()).collect();
+                if !c.scripts.get("inYtm").is_some_and(|s| s.starts_with("\"List song")) {
+                    if ms % 1000 < 200 {
+                        eval_into(view_of(a, Svc::Ytm), a, "inYtm", INPAGE_PROBE);
+                    }
+                    return Err(format!("{:?}", c.scripts.get("inYtm")));
+                }
+                ok_if(mix_titles(a).len() == was[0] + 1 && a.queue.items().len() == was[1], || format!("{:?}, {} queued, were {was:?}", mix_titles(a), a.queue.items().len()))
+            },
+        },
+        Step {
+            name: "Done: the + adds to the queue again",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("mode");
+                c.stash.insert("n", format!("{}", mix_titles(a).len()));
+                click(a, "mode-end");
+            },
+            check: |a, c, ms| {
+                ok_if(a.mixes.adding().is_none() && mix_titles(a).len().to_string() == c.stash["n"], || format!("{:?}", a.mixes.adding()))?;
+                probe_until(&a.frame, a, c, ms, "mode", MIX_MODE_PROBE, r#"["","Done",false,false]"#)
+            },
+        },
+        Step {
+            name: "Play starts the mix's first song and puts the rest in the queue",
+            timeout_ms: 12_000,
+            action: |a, _, c| {
+                c.stash.insert("was", serde_json::to_string(&queued(a).into_iter().map(|q| q.1).collect::<Vec<_>>()).unwrap());
+                click(a, "mix-play");
+            },
+            check: |a, _, _| {
+                let m = mix_titles(a);
+                let first = mix_open(a).and_then(|m| m.items.first()).map(|i| i.svc);
+                let rest: Vec<String> = queued(a).into_iter().map(|q| q.1).collect();
+                ok_if(m.len() > 2 && queue_now(a).as_ref() == m.first() && rest == m[1..] && first.is_some_and(|s| playing(a, s)), || format!("{} mix {m:?}", both(a)))
+            },
+        },
+        Step {
+            name: "Put them back: the songs that waited before return",
+            timeout_ms: 5_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::QueuePanel(true), false, t);
+                click(a, "q-undo");
+            },
+            check: |a, c, _| {
+                let was: Vec<String> = c.stash.get("was").and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+                let now: Vec<String> = queued(a).into_iter().map(|q| q.1).collect();
+                ok_if(was.len() >= 2 && now == was, || format!("{now:?} want {was:?}"))
+            },
+        },
+        Step {
+            name: "Shuffle plays every song of the mix once",
+            timeout_ms: 12_000,
+            action: |a, _, _| click(a, "mix-shuffle"),
+            check: |a, _, _| {
+                let mut got: Vec<String> = queue_now(a).into_iter().chain(queued(a).into_iter().map(|q| q.1)).collect();
+                let mut want = mix_titles(a);
+                got.sort();
+                want.sort();
+                ok_if(got == want && Svc::ALL.iter().any(|s| playing(a, *s)), || format!("{got:?} want {want:?}"))
+            },
+        },
+        Step {
+            name: "a song in the mix plays it from there; Add to queue puts the whole mix behind it",
+            timeout_ms: 12_000,
+            action: |a, _, c| {
+                c.stash.remove("sent");
+                let _ = a.frame.evaluate_script("document.querySelectorAll('#mix-list .q-main')[2].click();setTimeout(function(){document.getElementById('mix-queue').click()},600)");
+            },
+            check: |a, _, _| {
+                let m = mix_titles(a);
+                let got: Vec<String> = queued(a).into_iter().map(|q| q.1).collect();
+                let want: Vec<String> = m.iter().skip(3).chain(&m).cloned().collect();
+                ok_if(m.len() > 2 && queue_now(a).as_ref() == m.get(2) && got == want, || format!("{:?} then {got:?}, want {want:?}", queue_now(a)))
+            },
+        },
+        Step {
+            name: "Add to a mix, over the page: the page steps aside, and the mix that has the song says so",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.scripts.remove("mixP");
+                a.handle(FrameCmd::QueuePanel(false), false, t);
+                a.handle(FrameCmd::QueueClear, false, t);
+                a.show(Svc::Spotify);
+                click(a, "mix-btn");
+            },
+            check: |a, c, ms| {
+                ok_if(a.mixes.pick && !a.search.open && visible(a) == HIDDEN, || format!("pick={} {:?}", a.mixes.pick, visible(a)))?;
+                // The song the mix started, not the one it took over from.
+                let on = a.queue.now().map(|n| n.item.svc);
+                ok_if(on.is_some_and(|on| Svc::ALL.iter().all(|s| playing(a, *s) == (*s == on))), || format!("{on:?} {}", both(a)))?;
+                probe_until(&a.frame, a, c, ms, "mixP", MIX_PICK_PROBE, r#"[true,1,1,""]"#)
+            },
+        },
+        Step {
+            name: "a new mix made there starts with the song playing, and the page comes back after",
+            timeout_ms: 5_000,
+            action: |a, _, _| {
+                let _ = a.frame.evaluate_script("document.getElementById('mp-name').value='Second';document.getElementById('mp-new').click();setTimeout(function(){document.getElementById('mp-close').click()},500)");
+            },
+            check: |a, _, _| {
+                let m = a.mixes.list().iter().find(|m| m.name == "Second");
+                let title = a.player.now_playing(0).and_then(|n| n.track).map(|t| t.title);
+                ok_if(m.is_some_and(|m| m.items.len() == 1 && Some(&m.items[0].title) == title.as_ref()) && visible(a)[Svc::Spotify.idx()] == Some(true), || {
+                    format!("{:?} playing {title:?} {:?}", m.map(|m| &m.items), visible(a))
+                })
+            },
+        },
+        Step {
+            name: "a YouTube Music playlist page of 150 songs is offered as a mix",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.scripts.remove("mixPick");
+                list_page(a, Svc::Ytm, 150);
+                a.handle(FrameCmd::MixPick(true), false, t);
+            },
+            check: |a, c, ms| offered(a, c, ms, "Fixture list 150"),
+        },
+        Step {
+            name: "and read whole: 150 of 150 songs, the one filed as a podcast too",
+            timeout_ms: 20_000,
+            action: |a, _, _| click(a, "mp-page"),
+            check: |a, _, _| {
+                read_mix(a, "Fixture list 150", 150, None)?;
+                ok_if(on_home(a) && mix_titles(a).last().is_some_and(|t| t == "List song 150"), || format!("{:?}", mix_titles(a).last()))
+            },
+        },
+        Step {
+            name: "Spotify's page draws only a few rows at a time: still 150 of 150",
+            timeout_ms: 30_000,
+            action: |a, t, c| {
+                c.stash.remove("asked");
+                list_page(a, Svc::Spotify, 150);
+                a.handle(FrameCmd::MixPick(true), false, t);
+                press_page(a, "Fixture list 150");
+            },
+            check: |a, _, _| read_mix(a, "Fixture list 150 2", 150, None),
+        },
+        Step {
+            name: "SoundCloud's page: 54 of 60, and the note says why the 6 it will not play are missing",
+            timeout_ms: 20_000,
+            action: |a, t, _| {
+                list_page(a, Svc::SoundCloud, 60);
+                a.handle(FrameCmd::MixPick(true), false, t);
+                press_page(a, "Fixture list 60");
+            },
+            check: |a, _, _| read_mix(a, "Fixture list 60", 54, Some("54 of 60 songs")),
+        },
+        Step {
+            name: "a list of 250 songs gives the first 200",
+            timeout_ms: 30_000,
+            action: |a, t, _| {
+                list_page(a, Svc::Ytm, 250);
+                a.handle(FrameCmd::MixPick(true), false, t);
+                press_page(a, "Fixture list 250");
+            },
+            check: |a, _, _| read_mix(a, "Fixture list 250", 200, Some("first 200 of 250")),
+        },
+        Step {
+            name: "Stop while a page is read: no mix is made and the dock is itself again",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.scripts.remove("mode");
+                c.stash.insert("n", a.mixes.list().len().to_string());
+                list_page(a, Svc::Spotify, 200);
+                a.handle(FrameCmd::MixPick(true), false, t);
+                press_page(a, "Fixture list 200");
+                // Stop, once the dock offers it.
+                let _ = a.frame.evaluate_script("(function(){var n=0,w=setInterval(function(){var b=document.getElementById('mode-end'),on=!document.getElementById('mode').hidden&&b.textContent==='Stop';if(on||++n>140){clearInterval(w);window.__stopped=on?'Stop':'never offered';if(on)b.click()}},50)})()");
+            },
+            check: |a, c, ms| {
+                ok_if(ms > 2_500 && a.mixes.reading.is_none() && a.mixes.list().len().to_string() == c.stash["n"], || format!("{:?}, {} mixes", a.mixes.reading, a.mixes.list().len()))?;
+                probe_until(&a.frame, a, c, ms, "mode", "[window.__stopped,document.getElementById('mode').hidden]", r#"["Stop",true]"#)
+            },
+        },
+        Step {
+            name: "a mix written to a file and read back is the same mix",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                let Some(id) = a.mixes.list().first().map(|m| m.id) else { return };
+                let f = a.mixes_path.with_file_name("exported.json");
+                c.stash.insert("n", a.mixes.list().len().to_string());
+                if a.export_mix(id, &f) {
+                    a.import_mix(&f);
+                }
+            },
+            check: |a, c, _| {
+                let l = a.mixes.list();
+                let links = |m: &duetport_core::mixes::Mix| m.items.iter().map(|i| (i.svc, i.link.clone(), i.title.clone(), i.artist.clone())).collect::<Vec<_>>();
+                let last = l.last();
+                ok_if(l.len() == c.stash["n"].parse::<usize>().unwrap() + 1 && last.is_some_and(|m| m.name == "Road trip 2" && links(m) == links(&l[0])), || format!("{} mixes, last {:?}", l.len(), last.map(|m| &m.name)))
+            },
+        },
+        Step {
+            name: "a file that is not a mix is refused with a note",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                let f = a.mixes_path.with_file_name("not-a-mix.json");
+                let _ = std::fs::write(&f, b"{\"hello\":1}");
+                c.stash.insert("n", a.mixes.list().len().to_string());
+                a.import_mix(&f);
+            },
+            check: |a, c, _| ok_if(a.mixes.note.is_some() && a.mixes.list().len().to_string() == c.stash["n"], || format!("{:?}, {} mixes", a.mixes.note, a.mixes.list().len())),
+        },
+        Step {
+            name: "in the smallest window the mix and the dock being filled fit",
+            timeout_ms: 5_000,
+            action: |a, t, c| {
+                c.scripts.remove("fits");
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(720.0, 460.0));
+                let Some(id) = a.mixes.list().first().map(|m| m.id) else { return };
+                a.handle(FrameCmd::MixOpen(Some(id)), false, t);
+                a.handle(FrameCmd::MixAdding(Some(id)), false, t);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "fits", MIX_FITS_PROBE, r#"[720,""]"#),
+        },
+        Step {
+            name: "and with all the dock's buttons back",
+            timeout_ms: 5_000,
+            action: |a, t, c| {
+                c.scripts.remove("fits");
+                a.handle(FrameCmd::MixAdding(None), false, t);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "fits", MIX_FITS_PROBE, r#"[720,""]"#),
+        },
+        Step {
+            name: "with a service off its songs in the mix are dimmed and cannot be pressed",
+            timeout_ms: 6_000,
+            action: |a, _, c| {
+                c.scripts.remove("off");
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0));
+                a.set_service(Svc::SoundCloud, false);
+            },
+            check: |a, c, ms| {
+                let n = a.mixes.list().first().map_or(0, |m| m.items.iter().filter(|i| i.svc == Svc::SoundCloud).count());
+                ok_if(n > 0, || "no SoundCloud song".into())?;
+                probe_until(&a.frame, a, c, ms, "off", "[document.querySelectorAll('#mix-list .q-row.off').length,document.querySelectorAll('#mix-list .q-main:disabled').length]", &format!("[{n},{n}]"))
+            },
+        },
+        Step {
+            name: "and the service comes back",
+            timeout_ms: 15_000,
+            action: |a, _, _| a.set_service(Svc::SoundCloud, true),
+            check: |a, _, _| ok_if(a.view(Svc::SoundCloud).is_some() && a.player.get(Svc::SoundCloud).loaded, || "not loaded".into()),
+        },
+        Step {
+            name: "Delete asks first: one press keeps the mix",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                c.scripts.remove("del");
+                c.stash.insert("n", a.mixes.list().len().to_string());
+                click(a, "mix-delete");
+            },
+            check: |a, c, ms| {
+                probe_until(&a.frame, a, c, ms, "del", "document.getElementById('mix-delete').textContent", "\"Delete this mix?\"")?;
+                ok_if(ms > 400 && a.mixes.list().len().to_string() == c.stash["n"], || format!("{} mixes", a.mixes.list().len()))
+            },
+        },
+        Step {
+            name: "a second press deletes it, and Home shows the others",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("cards");
+                click(a, "mix-delete");
+            },
+            check: |a, c, ms| {
+                let n = a.mixes.list().len();
+                ok_if(n + 1 == c.stash["n"].parse::<usize>().unwrap() && a.mixes.open().is_none() && !a.mixes.list().iter().any(|m| m.name == "Road trip"), || format!("{n} mixes, open {:?}", a.mixes.open()))?;
+                probe_until(&a.frame, a, c, ms, "cards", "[document.querySelectorAll('#mixes .mixcard').length,document.getElementById('home-body').hidden]", &format!("[{n},false]"))
+            },
+        },
+    ]
+}
+
+/// Songs whose end is easy to miss: the queue's next song must not lose to the site's own.
+fn missed_end_steps() -> Vec<Step> {
+    fn queue_spotify(a: &mut App, t: &EventLoopWindowTarget<UserEvent>, title: &str, link: &str) {
+        a.handle(FrameCmd::QueueClear, false, t);
+        a.handle(FrameCmd::Show(Svc::Spotify), false, t);
+        a.add_song(NewItem { svc: Svc::Spotify, link: link.into(), title: title.into(), artist: "Test tones".into(), art: None }, "test");
+    }
+    vec![
+        Step {
+            name: "a site that starts a song of its own after one that played out does not push the queue's song aside",
+            timeout_ms: 12_000,
+            action: |a, t, c| {
+                c.scripts.remove("went");
+                a.page_cmd(Svc::Ytm, "play", None);
+                queue_spotify(a, t, "Fixture Two", "/track/fixture02");
+                // The hold is taken away, and the page goes on 2 s after the end, like SoundCloud did.
+                let _ = view_of(a, Svc::Ytm).evaluate_script("setTimeout(function(){var a=document.querySelector('#player audio');window.__went=0;window.__duetport.cmd('hold',{on:false});a.addEventListener('ended',function(){setTimeout(function(){a.pause()},80);setTimeout(function(){window.__went=1;a.play()},2000)},{once:true});a.currentTime=a.duration-1},800)");
+            },
+            check: |a, c, ms| {
+                if ms % 400 < 200 {
+                    eval_into(view_of(a, Svc::Ytm), a, "went", "[window.__went,document.querySelector('#player audio').paused]");
+                }
+                plays_only(a, Svc::Spotify, "Fixture Two")?;
+                ok_if(ms > 5_500 && c.scripts.get("went").is_some_and(|x| x == "[1,true]"), || format!("{:?}", c.scripts.get("went")))
+            },
+        },
+        Step {
+            name: "a hidden song that ends in 36 s of silence is still held before its end",
+            timeout_ms: 45_000,
+            action: |a, t, c| {
+                c.scripts.remove("silent");
+                a.page_cmd(Svc::Ytm, "play", None);
+                queue_spotify(a, t, "Fixture One", "/track/fixture01");
+                let _ = view_of(a, Svc::Ytm).evaluate_script("window.__fixture.silent(36);window.__got=0;(function(a){a.addEventListener('timeupdate',function(){window.__got=Math.max(window.__got,Math.round(a.currentTime*100)/100)})})(document.querySelector('#player audio'))");
+            },
+            check: |a, c, ms| {
+                if ms % 1_000 < 200 {
+                    eval_into(view_of(a, Svc::Ytm), a, "silent", "window.__got");
+                }
+                // It played, and was stopped in its last half second.
+                let got = c.scripts.get("silent").and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+                ok_if((35.5..36.0).contains(&got), || format!("played to {got} s; {}", both(a)))?;
+                plays_only(a, Svc::Spotify, "Fixture One")?;
+                // Held: the page still shows that song.
+                ok_if(title(a, Svc::Ytm) == "Silent ending", || format!("{ms} ms, {}", both(a)))
+            },
+        },
+    ]
+}
+
 /// A saved level has to reach every new document of a service, above 100% too.
 fn reload_steps() -> Vec<Step> {
+    let mut v = level_steps();
+    v.push(Step {
+        name: "a search sent while a page is still loading is asked again once it has",
+        timeout_ms: 6_000,
+        action: |a, t, _| {
+            let home = serde_json::to_string(&a.cfgs[Svc::SoundCloud.idx()].url).unwrap();
+            let _ = view_of(a, Svc::SoundCloud).evaluate_script(&format!("location.replace({home})"));
+            a.handle(FrameCmd::SearchNow("early".into()), false, t);
+        },
+        check: |a, _, _| ok_if(hits(a, Svc::SoundCloud).len() >= 2, || sides(a)),
+    });
+    v
+}
+
+fn level_steps() -> Vec<Step> {
     fn reload_at(a: &mut App, t: Ev, c: &mut Ctx, v: f64) {
         c.scripts.remove("relv");
         a.handle(FrameCmd::Volume { svc: Svc::Spotify, v }, false, t);
@@ -3229,6 +3761,15 @@ fn reload_steps() -> Vec<Step> {
                 a.handle(FrameCmd::Play(Some(Svc::Ytm)), false, t);
             },
             check: |a, _, _| ok_if(playing(a, Svc::Ytm) && !playing(a, Svc::Spotify), || both(a)),
+        },
+        Step {
+            name: "of two YouTube Music songs picked right after each other the second one plays",
+            timeout_ms: 5_000,
+            action: |a, _, _| {
+                let _ = view_of(a, Svc::Ytm).evaluate_script("var d=window.__duetport;d.cmd('open',{link:'watch?v=fixture01'});setTimeout(function(){d.cmd('open',{link:'watch?v=fixture02'})},400)");
+            },
+            // The first one's fallback came 1.5 s after it.
+            check: |a, _, ms| ok_if(ms > 3_000 && playing(a, Svc::Ytm) && title(a, Svc::Ytm) == "Fixture Two", || both(a)),
         },
     ]
 }
@@ -3430,6 +3971,9 @@ impl SelfTest {
         let last = all.split_off(all.len() - 2);
         all.extend(soundcloud_steps());
         all.extend(discord_steps());
+        all.extend(look_steps());
+        all.extend(mix_steps());
+        all.extend(missed_end_steps());
         all.extend(reload_steps());
         all.extend(last);
         // Debug builds: DUETPORT_SELFTEST_FROM=<text> runs the checks from the first named so.

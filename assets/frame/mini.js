@@ -28,7 +28,12 @@
       $('next').disabled = true; $('prev').disabled = true;
     }
     Services.renderHearts($('hearts'), S);
+    // With a mix being filled the + adds there, and the list of mixes is not needed.
+    const adding = S && S.mixes && S.mixes.adding;
     $('q-add').hidden = !(np && np.canQueue);
+    $('mix-add').hidden = $('q-add').hidden || !!adding;
+    $('q-add').title = 'Add this song to ' + (adding ? '"' + adding.name + '"' : 'the queue');
+    $('q-add').setAttribute('aria-label', $('q-add').title);
     posAt = performance.now();
     tick();
   }
@@ -46,6 +51,7 @@
     const b = $('q-add');
     b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
   });
+  $('mix-add').addEventListener('click', () => post({ cmd: 'mixPick', open: true }));
   $('play').addEventListener('click', () => post({ cmd: 'toggle' }));
   $('skip-ad').addEventListener('click', () => post({ cmd: 'skipAd' }));
   $('next').addEventListener('click', () => post({ cmd: 'next' }));

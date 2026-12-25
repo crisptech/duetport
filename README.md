@@ -5,10 +5,10 @@
 Your YouTube Music, Spotify and SoundCloud accounts in one Windows window.
 
 Duetport shows each service's own web player, one at a time, inside a single app with a shared
-sidebar, a Home page that searches them all and remembers what you play, one queue that mixes
-songs from all of them, the playing song's lyrics, one player dock, one entry in Windows media
-controls, a tray icon and a small always-on-top player. Use all three or switch off the ones you
-do not need. You sign in with your own accounts. Nothing is downloaded, unlocked or
+sidebar, a Home page that searches them all and remembers what you play, one queue and your own
+playlists that mix songs from all of them, the playing song's lyrics, one player dock, one entry
+in Windows media controls, a tray icon and a small always-on-top player. Use all three or switch
+off the ones you do not need. You sign in with your own accounts. Nothing is downloaded, unlocked or
 copied: playback, ads and account limits are exactly what the services' own websites give you.
 
 > **Unofficial.** Duetport is an independent open-source project by Crisp Tech. It is not
@@ -24,11 +24,13 @@ copied: playback, ads and account limits are exactly what the services' own webs
 
 ![The queue beside Spotify's page: songs from different services, playing one after another (shown with the built-in test pages)](docs/screenshots/queue.png)
 
+![A mix called Road trip, holding songs from all three services, with Play, Shuffle, Add to queue and Add songs (shown with the built-in test pages)](docs/screenshots/mixes.png)
+
 ![Liking a song from Home: its heart lists the top matches, two of them liked here, with a button for every service that is on (shown with the built-in test pages)](docs/screenshots/likes.png)
 
 ![The lyrics beside Spotify's page, with the line being sung lit (shown with the built-in test pages and made-up lyrics)](docs/screenshots/lyrics.png)
 
-<img src="docs/screenshots/mini.png" alt="The mini player, with its heart for the playing service" width="416">
+<img src="docs/screenshots/mini.png" alt="The mini player, with its heart for the playing service and its buttons for mixes and the queue" width="456">
 
 ## Features
 
@@ -73,6 +75,14 @@ copied: playback, ads and account limits are exactly what the services' own webs
   **Next** goes to the queue while songs wait. When the queue runs out, the service playing
   carries on with its own picks. Ads are never cut: a queued song waits until an ad is over. The
   queue (up to 200 songs) is kept when you quit.
+- **Mixes: playlists of your own, across every service.** A mix holds songs from YouTube Music,
+  Spotify and SoundCloud together. Play it, shuffle it or add it to the queue from Home; open it to
+  rename, reorder (drag, or Alt+Up/Down), remove songs or delete it. Fill one by saving your queue,
+  with **Add to a mix** in the dock or the mini player, with **Add songs** (every **+** then adds to
+  that mix until you press Done), or from an album or playlist page: with the page on screen, press
+  **Add to a mix** and pick the page at the top of the list. Songs your account cannot play there
+  are left out, and the mix says so. Export a mix to a file, or import one. Up to 100 mixes with 200
+  songs each, kept only on this PC.
 - **Lyrics of the song playing**, beside the page, from the service that plays it. For Spotify
   songs the line being sung lights up and stays in view; scroll yourself and it stops following
   until you press **Follow the song**, and clicking a line jumps there. YouTube Music gives its
@@ -216,6 +226,8 @@ duetport [options]
   does not store or log what you search for.
 - The queue (`queue.json` in the same folder: each song's title, artist, artwork link and its own
   link in its service) stays on this PC. Clear empties it.
+- Your mixes (`mixes.json` in the same folder: their names, and the same facts per song). Duetport
+  sends them nowhere; a mix leaves this PC only if you export it and share the file yourself.
 - Lyrics are read from the playing service's own page, and only while the lyrics panel is open:
   Duetport then opens the site's lyrics there and closes them again with the panel. They are kept
   in memory for the song playing, and are never saved, logged or sent anywhere.

@@ -2,6 +2,24 @@
 
 All notable changes to Duetport are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.10.0 - 2026-12-25
+
+Mixes: playlists of your own, across every service.
+
+- **Your mixes** on Home: playlists that can hold songs from YouTube Music, Spotify and SoundCloud together. Play one, shuffle it, or add it to the queue. Open a mix to rename it, reorder it (drag, or Alt+Up/Down), remove songs, or delete it (Duetport asks first). Up to 100 mixes with 200 songs each, kept only on this PC.
+- Playing a mix takes the place of the songs waiting in the queue; **Put them back** in the queue panel brings those back.
+- Four ways to fill one: save the queue as a mix, **Add to a mix** in the dock and the mini player for the song playing, **Add songs** in an open mix (from then on every **+** adds to that mix, until you press Done), or make one from an album or playlist page.
+- **Make a mix from this page**: with an album or playlist on screen, press Add to a mix in the dock and Duetport reads up to 200 of its songs into a new mix. It says so when some are missing.
+- Export a mix to a file and import one, through Windows' own file dialogs.
+- Songs in a mix have a heart too, to like them on any service you have on.
+- The play symbols on Home's service cards are easier to see on their colors, long song titles no longer push the play counts out of the card in Your listening, and its percentages always add up to 100.
+- In a small window Home shows its service cards as slim rows, so all of them and your mixes fit. At the smallest size the third card used to be cut in half, with the mixes out of sight.
+- Fixed: picking a second YouTube Music song (or searching there) within 1.5 s of the first could bring the first one back.
+- Fixed: with songs waiting in the queue, a song on a hidden page that ended in half a minute of silence was not stopped at its end, and the service could then start a song of its own over the queue's next one.
+- Fixed: words typed into the search before a service had finished loading were lost, and that service then said it did not answer in time. They are now asked again as soon as its page is there.
+
+154 unit tests and 282 built-in self-test checks pass (0.9.0: 143 and 247). Against 0.9.0 (interleaved runs on the built-in test pages, all three services on): window ready in 0.73 s (0.76), idle CPU no higher (0.11% against 0.18%), memory the same (282 against 280 MB). Installer 2.08 MB (2.04).
+
 ## 0.9.0 - 2026-12-25
 
 Discord status, a Skip ad that takes one press, and hearts on every song on Home.

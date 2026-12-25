@@ -138,14 +138,21 @@
   // plays to its end. A song held once is not held again if the user plays its last moment.
   const HOLD_LEAD_S = 1.5; // from here to the end a timer is set, finer than timeupdate's ~250 ms
   const HOLD_CUT_S = 0.12; // the pause lands this long before the end (SVC.holdCut: a site that fades first)
+  // A hidden page that has gone silent (a song with a silent ending) gets its timers once a second,
+  // far too coarse for the pause above. The player's own position events keep coming every
+  // ~0.26 s, so with slow timers the pause is made on the last of those: up to this much earlier.
+  const HOLD_SLOW_S = 0.3;
   let hold = false;
   let holdTimer = 0;
+  let slowProbe = 0; // when a 50 ms timer was set; still waiting 200 ms later = slow timers
+  let slowTimers = false;
   let heldSong = '';
   const adNow = () => { try { return !!SVC.adHint(); } catch (_) { return false; } };
   const songOf = (el) => lastMeta + '|' + Math.round(el.duration);
   const holdNow = (el) => {
     holdTimer = 0;
     if (!hold || el !== main || el.paused || el.ended || lastAd || adNow() || heldSong === songOf(el)) return;
+    if (el.duration - el.currentTime > HOLD_LEAD_S + 1) return; // late: this is another song already
     heldSong = songOf(el);
     el.__dpHeld = true;
     let force = 0;
@@ -172,11 +179,19 @@
     // Once a held song is well back from its end (the same song queued again, or started
     // over), it can be held again.
     if (heldSong && el.duration - el.currentTime > HOLD_LEAD_S + 1) heldSong = '';
-    if (!hold || holdTimer || el.paused || lastAd) return;
+    if (!hold || el.paused || lastAd) return;
     const d = el.duration;
     if (!isFinite(d) || d < 5) return;
     const left = (d - el.currentTime) / (el.playbackRate || 1);
-    if (left > HOLD_LEAD_S || left <= 0) return;
+    if (left > HOLD_LEAD_S || left <= 0) { slowTimers = false; return; }
+    if (slowProbe && performance.now() - slowProbe > 200) slowTimers = true;
+    if (!slowProbe) { slowProbe = performance.now(); setTimeout(() => { slowProbe = 0; }, 50); }
+    if (slowTimers && left <= (SVC.holdCut || HOLD_CUT_S) + HOLD_SLOW_S) {
+      clearTimeout(holdTimer);
+      holdNow(el);
+      return;
+    }
+    if (holdTimer) return;
     holdTimer = setTimeout(() => holdNow(el), Math.max(0, (left - (SVC.holdCut || HOLD_CUT_S)) * 1000));
   }
   const setHold = (on) => {
@@ -517,6 +532,7 @@
   // Runs fn in a task of its own, at once also in a hidden page (whose timers may wait 1 s).
   const soon = (fn) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); fn(); }; c.port2.postMessage(0); };
   const likeEnd = () => {
+    if (early && early.mode === 'like') early = null;
     if (backing && backing.next && backing.next.mode === 'like') backing.next = null;
     const from = likeFrom;
     likeFrom = null;
@@ -685,15 +701,28 @@
     // sendMatches posts only a changed list.
     else if (srch.mode === 'like') send(items, srch.settled);
   };
-  const searchStart = (a, mode) => {
+  // A search can arrive before the site's own code runs, or before it has drawn its search box:
+  // the latest one waits in `early` until the document is there, and is tried again for a while.
+  let early = null;
+  const searchLater = (a, mode, left) => {
+    const me = early = { a, mode, left };
+    const again = () => { if (early === me) { early = null; searchStart(a, mode, left); } };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', again, { once: true }); else setTimeout(again, 300);
+  };
+  const searchStart = (a, mode, left = 20) => {
     if (!a || typeof a.q !== 'string') return;
+    early = null;
     if (backing) { backing.next = { a, mode }; return; }
+    if (document.readyState === 'loading') { searchLater(a, mode, left); return; }
     if (mode === 'like' && likeFrom === null) likeFrom = location.href;
     stopWatching();
     let before = '';
     try { before = sig(SVC.collect(null)); } catch (_) { before = ''; }
     srch = { id: a.id, q: a.q, mode: mode || 'search', before, last: null, changed: 0, at: Date.now(), seen: 0, settled: false };
-    try { SVC.search(a.q); } catch (_) { post(mode === 'like' ? 'likeResults' : 'results', { id: a.id, error: 'This page cannot search right now' }); srch = null; return; }
+    try { SVC.search(a.q); } catch (_) {
+      if (left > 0) { srch = null; searchLater(a, mode, left - 1); return; }
+      post(mode === 'like' ? 'likeResults' : 'results', { id: a.id, error: 'This page cannot search right now' }); srch = null; return;
+    }
     // Coalesce bursts of DOM changes: at most one read per 60 ms; the host's poll catches the rest.
     watcher = new MutationObserver(() => {
       if (!srch) return;
@@ -727,6 +756,11 @@
   // it sits just left of the row's own trailing controls (like, menu), never over them. Pressing
   // it adds the row's song to Duetport's queue; it does nothing on the page itself.
   const ADD_SIZE = 26;
+  // What the button adds to: the queue, or the mix the user is filling.
+  let addTo = '';
+  let addBtn = null;
+  const addText = (done) => (done ? 'Added to ' : 'Add to ') + (addTo ? '"' + addTo + '" in Duetport' : 'Duetport queue');
+  const setAddTo = (mix) => { addTo = String(mix).slice(0, 100); if (addBtn) { addBtn.title = addText(false); addBtn.setAttribute('aria-label', addBtn.title); } };
   let addHost = null, addRow = null, addInfo = null, addHide = 0, addTick = 0, addFlash = 0;
   const addSheet = () => {
     const sh = new CSSStyleSheet();
@@ -747,8 +781,8 @@
     const b = document.createElement('div');
     b.setAttribute('role', 'button');
     b.tabIndex = 0;
-    b.title = 'Add to Duetport queue';
-    b.setAttribute('aria-label', 'Add to Duetport queue');
+    addBtn = b;
+    setAddTo(addTo);
     const ns = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
@@ -764,8 +798,8 @@
       e.preventDefault(); e.stopPropagation();
       if (!addInfo) return;
       post('queueAdd', { link: addInfo.link, title: addInfo.title, artist: addInfo.artist || '', art: addInfo.art || null });
-      b.classList.add('done'); b.title = 'Added to Duetport queue';
-      clearTimeout(addFlash); addFlash = setTimeout(() => { b.classList.remove('done'); b.title = 'Add to Duetport queue'; }, 1200);
+      b.classList.add('done'); b.title = addText(true);
+      clearTimeout(addFlash); addFlash = setTimeout(() => { b.classList.remove('done'); b.title = addText(false); }, 1200);
     };
     addHost.addEventListener('click', add);
     addHost.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') add(e); });
@@ -848,6 +882,91 @@
     // The pointer left the page (this runs before <html> exists, so listen on the document).
     document.addEventListener('pointerout', (e) => { if (!e.relatedTarget && addRow) hideAdd(); }, true);
   }
+
+  // ---- Songs of a whole album or playlist page ----------------------------------------------
+  // The sites draw or load a long list only as it is scrolled. So: take the rows there are, move
+  // the list on, wait for new ones, and put the page back where it was. A list that keeps the rows
+  // it has drawn (no `at`) goes straight to its end; one that drops them goes by most of a screen.
+  const PAGE_MAX = 200;
+  const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+  const PAGE_MS = 45000;
+  const scrollerOf = (el) => {
+    for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      if (p.scrollHeight > p.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(p).overflowY)) return p;
+    }
+    return document.scrollingElement;
+  };
+  const listPage = () => { try { return (SVC.listPage && SVC.listPage()) || null; } catch (_) { return null; } };
+  const readPage = async (progress, stop) => {
+    const page = listPage();
+    if (!page) return null;
+    const here = location.href;
+    const started = Date.now();
+    const got = new Map(); // link -> { at, song }
+    const seen = new Set(); // places in the list looked at, songs or not
+    let n = 0;
+    const take = () => {
+      let last = null;
+      for (const row of page.rows()) {
+        last = row;
+        const s = rowAt(row);
+        const at = page.at ? page.at(row) : null;
+        if (at !== null) seen.add(at);
+        if (s && s.link && s.title && !got.has(s.link)) got.set(s.link, { at: at === null ? n++ : at, song: { link: s.link, title: s.title, artist: s.artist || '', art: s.art || null } });
+      }
+      return last;
+    };
+    let last = take();
+    if (!last) return null;
+    const sc = scrollerOf(last);
+    const back = sc.scrollTop;
+    const size = () => got.size + ':' + seen.size + ':' + page.rows().length + ':' + sc.scrollHeight;
+    try {
+      sc.scrollTop = 0;
+      await sleep(80);
+      take();
+      let idle = 0;
+      while (got.size < PAGE_MAX && Date.now() - started < PAGE_MS && !(stop && stop())) {
+        if (location.href !== here) return null; // the user moved on
+        const before = size();
+        // The list ends before the page does (suggestions, comments): never past its last row.
+        last = take() || last;
+        const end = last.getBoundingClientRect().bottom - sc.clientHeight + 80;
+        const was = sc.scrollTop;
+        sc.scrollTop = was + (page.at ? Math.min(sc.clientHeight * 0.8, Math.max(end, 0)) : Math.max(end, 0));
+        const moved = Math.abs(sc.scrollTop - was) > 2;
+        for (let i = 0; i < (moved ? 4 : 10); i++) { await sleep(60); take(); if (size() !== before) break; }
+        if (progress) progress(got.size, page.total);
+        if (size() !== before || moved) idle = 0; else idle++;
+        if (idle >= 3 || (page.total && !page.at && page.rows().length >= page.total && !moved)) break;
+      }
+    } finally { sc.scrollTop = back; }
+    const songs = Array.from(got.values()).sort((a, b) => a.at - b.at).slice(0, PAGE_MAX).map((x) => x.song);
+    const listed = page.at ? Math.max(0, seen.size - 1) : page.rows().length;
+    return { title: page.title, total: page.total || listed, songs, listed, cut: Date.now() - started >= PAGE_MS, ms: Date.now() - started };
+  };
+
+  // From the app: is this page an album or playlist; read all its songs; stop reading.
+  // A page still loading is looked at again for a few seconds.
+  let infoTimer = 0;
+  const sendPageInfo = (left) => {
+    clearTimeout(infoTimer);
+    const p = listPage();
+    const ok = !!(p && p.rows().length);
+    if (ok || left === 8) post('listPage', ok ? { title: p.title, total: p.total } : null);
+    if (!ok && left) infoTimer = setTimeout(() => sendPageInfo(left - 1), 500);
+  };
+  let readId = 0;
+  const sendPageSongs = async (id) => {
+    readId = id;
+    let told = -1;
+    let at = 0;
+    let r = null;
+    try { r = await readPage((n) => { if (readId === id && (n !== told || Date.now() - at > 1000)) { told = n; at = Date.now(); post('pageProgress', { id, count: n }); } }, () => readId !== id); } catch (_) { /* page changed */ }
+    if (readId !== id) return;
+    readId = 0;
+    post('pageSongs', Object.assign({ id }, r || { title: '', total: null, songs: [] }));
+  };
 
   // ---- Lyrics -------------------------------------------------------------------------------
   // Only while Duetport's lyrics panel is open and this page plays: open the site's own lyrics
@@ -987,6 +1106,10 @@
       case 'lyricsPoll': lyPoll(); break;
       case 'lyricJump': if (arg && Number.isInteger(arg.i)) lyJumpTo(arg.i); break;
       case 'hold': setHold(arg && arg.on); break;
+      case 'pageInfo': sendPageInfo(8); break;
+      case 'readPage': if (arg) sendPageSongs(arg.id); break;
+      case 'readStop': readId = 0; break;
+      case 'addTo': setAddTo((arg && arg.mix) || ''); break;
       case 'seek': if (arg) seekTo(Number(arg.t)); break;
       // The user pressed Skip ad: press the site's own Skip button, only if it is up right now.
       case 'skipAd': { const b = lastAd && skipButton(); if (b) b.click(); break; }

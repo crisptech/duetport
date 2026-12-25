@@ -1,6 +1,6 @@
 // Duetport frame: rail, Home (decks, history, picks, search), settings and the player dock.
 // State comes from the host through window.dp.update(state), dp.search(results), dp.lyrics(words)
-// and dp.home(data); clicks go back as small JSON commands. Text is set with textContent only.
+// dp.home(data) and dp.mixes(data); clicks go back as small JSON commands. Text is set with textContent only.
 (function () {
   'use strict';
   const $ = (id) => document.getElementById(id);
@@ -36,7 +36,7 @@
   function renderServices() {
     document.querySelectorAll(PIECES).forEach((e) => { e.hidden = !isOn(e.dataset.svc || e.dataset.home); });
     const n = S.services.length;
-    if (document.body.dataset.n !== String(n)) { document.body.dataset.n = n; renderHome(); if (R) renderSearch(); }
+    if (document.body.dataset.n !== String(n)) { document.body.dataset.n = n; renderHome(); renderMixes(); if (R) renderSearch(); }
     $('q').placeholder = 'Search ' + sentence(names());
     document.querySelectorAll('[data-service]').forEach((i) => {
       i.checked = isOn(i.dataset.service);
@@ -190,8 +190,10 @@
     renderSleep();
     const qa = $('q-add');
     qa.disabled = !(np && np.canQueue);
-    qa.title = qa.disabled ? 'Add the song playing to the queue (needs a song with its own link)' : 'Add "' + (np.title || '') + '" to the queue';
-    qa.setAttribute('aria-label', qa.disabled ? 'Add the song playing to the queue' : qa.title);
+    qa.title = qa.disabled ? 'Add the song playing to ' + target() + ' (needs a song with its own link)' : 'Add "' + (np.title || '') + '" to ' + target();
+    qa.setAttribute('aria-label', qa.disabled ? 'Add the song playing to ' + target() : qa.title);
+    renderAdding();
+    renderMixPick();
     posAt = performance.now();
     tick();
     lyFollow();
@@ -201,7 +203,7 @@
     $('settings-btn').classList.toggle('active', !!S.settingsOpen);
     setHomeOpen(!!S.homeOpen && !S.settingsOpen);
     // Behind the like list there is nothing to load: the page only stepped aside.
-    $('placeholder').hidden = !!panel || !!(S.likes && S.likes.finder) || !!(S.queue && !S.queue.beside && (S.queue.open || (S.lyrics && S.lyrics.open)));
+    $('placeholder').hidden = !!panel || !!(S.likes && S.likes.finder) || !!(S.mixes && S.mixes.pick) || !!(S.queue && !S.queue.beside && (S.queue.open || (S.lyrics && S.lyrics.open)));
     // The shown service's page could not load: the app hides it and this says so.
     const failed = !!(S[S.shown] && S[S.shown].failed);
     $('placeholder').classList.toggle('failed', failed);
@@ -233,11 +235,11 @@
   let lpId = 0;
   let lpRows = '';
   const closeLikePick = () => post({ cmd: 'likeClose' });
-  function placeLikePick() {
-    const box = $('like-pick');
+  function placeLikePick(el, by) {
+    const box = el || $('like-pick');
     const f = S && S.likes && S.likes.finder;
     const own = likeOpener && likeOpener.isConnected && likeOpener;
-    const h = own || (f && document.querySelector('.heart[data-svc="' + f.svc + '"]'));
+    const h = by || own || (f && document.querySelector('.heart[data-svc="' + f.svc + '"]'));
     const w = Math.min(440, innerWidth - 24);
     const left = h ? h.getBoundingClientRect().left + 16 - w / 2 : 12;
     box.style.width = w + 'px';
@@ -368,13 +370,15 @@
   function setHomeOpen(open) {
     $('home').hidden = !open;
     $('home-btn').classList.toggle('active', open);
-    if (open && !homeShown) { const q = $('q'); q.focus(); q.select(); }
+    if (open && !homeShown) { const q = $('q'); if (!mixNamed()) { q.focus(); q.select(); } }
     homeShown = open;
   }
-  // The body under the box: Home while nothing is typed, results once something is.
+  // The body under the box: Home (or the open mix) while nothing is typed, results once something is.
   function showResults() {
     const typed = $('q').value.trim() !== '';
-    $('home-body').hidden = typed;
+    const mix = !!(M && M.open);
+    $('home-body').hidden = typed || mix;
+    $('mix-view').hidden = typed || !mix;
     $('results').hidden = !typed;
   }
 
@@ -477,9 +481,13 @@
       : st.secs ? 'A song counts as a play after 30 s'
       : range === 'week' ? 'Nothing played in the last 7 days' : 'No plays yet';
     const total = SVCS.reduce((n, k) => n + (st[k] || 0), 0);
-    for (const svc of SVCS) {
-      const pct = total ? Math.round(((st[svc] || 0) / total) * 100) : 0;
-      $('st-' + svc).textContent = pct + '%';
+    // Whole percents that add up to 100: the largest remainders are rounded up.
+    const exact = SVCS.map((k) => (total ? ((st[k] || 0) / total) * 100 : 0));
+    const pct = exact.map(Math.floor);
+    const up = SVCS.map((_, i) => i).sort((a, b) => (exact[b] - pct[b]) - (exact[a] - pct[a]));
+    if (total) for (let left = Math.round(100 - pct.reduce((a, b) => a + b, 0)), i = 0; i < left; i++) pct[up[i]]++;
+    for (const [i, svc] of SVCS.entries()) {
+      $('st-' + svc).textContent = pct[i] + '%';
       // A service that is off keeps its share of what was played.
       document.querySelector('.split span[data-svc="' + svc + '"]').hidden = !isOn(svc) && !st[svc];
       const part = document.querySelector('.duet i[data-svc="' + svc + '"]');
@@ -541,12 +549,14 @@
 
   const count = (n) => n + (n === 1 ? ' result' : ' results');
   const status = (side) => {
+    // What the filter shows, not everything that came back.
+    const n = side.items.filter(keep).length;
     // Searching again for newer text: the count of what is still shown, with the spinner.
-    if (side.busy && side.items.length) return count(side.items.length);
+    if (side.busy && side.items.length) return count(n);
     switch (side.status) {
       case 'searching': return 'Searching';
-      case 'partial': return count(side.items.length) + ' so far';
-      case 'done': return count(side.items.length) + (side.ms != null ? ' in ' + (side.ms / 1000).toFixed(1) + ' s' : '');
+      case 'partial': return count(n) + ' so far';
+      case 'done': return count(n) + (side.ms != null ? ' in ' + (side.ms / 1000).toFixed(1) + ' s' : '');
       case 'empty': return 'Nothing found';
       case 'failed': return side.error || 'Search failed';
       default: return '';
@@ -593,7 +603,7 @@
       // Add to the queue: the + beside it, or Shift+Enter on the result.
       const a = make('button', 'add');
       a.type = 'button';
-      a.title = 'Add "' + h.title + '" to the queue';
+      a.title = 'Add "' + h.title + '" to ' + target();
       a.setAttribute('aria-label', a.title);
       a.appendChild(plusIcon());
       const add = () => { post({ cmd: 'queueAdd', svc, id, idx: h.idx }); a.classList.add('done'); setTimeout(() => a.classList.remove('done'), 1200); };
@@ -612,6 +622,262 @@
     p.setAttribute('d', 'M12 5v14M5 12h14'); p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2'); p.setAttribute('stroke-linecap', 'round');
     svg.appendChild(p);
     return svg;
+  }
+
+  // ---- mixes -------------------------------------------------------------------------------
+  // The user's own playlists. The host owns them; the window gets names, songs and artwork.
+  let M = null;
+  let mixKey = '';
+  let mixFocus = null; // the song to focus again after a keyboard move
+  let mixNew = false; // a mix was just made: its name is ready to be typed over
+  let mixSeen = null;
+  let mixTarget = '';
+  const adding = () => (S && S.mixes && S.mixes.adding) || null;
+  // Where every + adds to now.
+  const target = () => (adding() ? '"' + adding().name + '"' : 'the queue');
+  const mixNamed = () => document.activeElement === $('mix-name');
+  function cover(el, m) {
+    const art = m.art.length >= 4 ? m.art : m.art.slice(0, 1);
+    el.classList.toggle('four', art.length === 4);
+    el.replaceChildren(...(art.length ? art.map((a) => pic(a.svc, a.art)) : [pic(m.svcs[0] || '', null)]));
+  }
+  const mixLine = (m) => [plural(m.count, 'song', 'songs')].concat(m.svcs.map((k) => label[k])).join(' \u00b7 ');
+  function icon(d, size, fill) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    for (const [k, v] of [['viewBox', '0 0 24 24'], ['width', size], ['height', size], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    if (fill) p.setAttribute('fill', 'currentColor');
+    else for (const [k, v] of [['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.8'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round']]) p.setAttribute(k, v);
+    svg.appendChild(p);
+    return svg;
+  }
+  const SHUFFLE = 'M4 7h3.5c2 0 3 1 4.5 3.5S15.5 17 17.5 17H20M4 17h3.5c1 0 1.8-.3 2.5-.9M14.5 7.9c.7-.6 1.5-.9 3-.9H20M17.5 4.5L20 7l-2.5 2.5M17.5 14.5L20 17l-2.5 2.5';
+  function act(cls, name, svg, cmd) {
+    const b = make('button', cls);
+    b.type = 'button';
+    b.title = name;
+    b.setAttribute('aria-label', name);
+    b.appendChild(svg);
+    b.addEventListener('click', () => post(cmd));
+    return b;
+  }
+  function mixCard(m) {
+    const box = make('div', 'mixcard');
+    box.dataset.mix = m.id;
+    const open = make('button', 'mix-open');
+    open.type = 'button';
+    open.title = 'Open "' + m.name + '"';
+    const c = make('span', 'cover');
+    cover(c, m);
+    const txt = make('span', 'txt');
+    txt.append(make('span', 't', m.name), make('span', 's', plural(m.count, 'song', 'songs')));
+    open.append(c, txt);
+    open.addEventListener('click', () => post({ cmd: 'mixOpen', id: m.id }));
+    box.appendChild(open);
+    if (m.count > m.off) {
+      box.append(act('round sm', 'Shuffle "' + m.name + '"', icon(SHUFFLE, 18), { cmd: 'mixPlay', id: m.id, shuffle: true }),
+        act('round sm mix-go', 'Play "' + m.name + '"', icon(ICON_PLAY, 20, true), { cmd: 'mixPlay', id: m.id }));
+    }
+    return box;
+  }
+  function mixRow(it, i, n) {
+    const id = M.open.id;
+    const li = make('li', 'q-row' + (it.off ? ' off' : ''));
+    li.dataset.svc = it.svc;
+    li.dataset.id = it.id;
+    const main = make('button', 'q-main');
+    main.type = 'button';
+    const txt = make('span', 'txt');
+    txt.append(make('span', 't', it.title), make('span', 's', [it.artist, label[it.svc] + (it.off ? ' is off' : '')].filter(Boolean).join(' \u00b7 ')));
+    main.append(make('span', 'num', String(i + 1)), pic(it.svc, it.art), txt);
+    main.disabled = it.off;
+    main.title = it.off ? label[it.svc] + ' is switched off in Settings' : 'Play the mix from "' + it.title + '"';
+    main.setAttribute('aria-label', (i + 1) + '. ' + it.title + (it.artist ? ', ' + it.artist : '') + ', ' + label[it.svc] + '. Enter plays the mix from here; Alt and arrow keys move it.');
+    main.addEventListener('click', () => post({ cmd: 'mixPlay', id, song: it.id }));
+    li.addEventListener('keydown', (e) => {
+      if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const to = i + (e.key === 'ArrowUp' ? -1 : 1);
+      if (to < 0 || to >= n) return;
+      mixFocus = it.id;
+      post({ cmd: 'mixMove', id, song: it.id, to });
+    });
+    li.append(main, rowHeart(it.svc, it.title, it.artist), act('round sm q-x', 'Remove "' + it.title + '" from this mix', xIcon(), { cmd: 'mixRemove', id, song: it.id }));
+    wireDrag(li, it.id, (from) => post({ cmd: 'mixMove', id, song: from, to: i }));
+    return li;
+  }
+  function renderMixes() {
+    if (!M || !S) return;
+    const grid = $('mixes');
+    grid.style.gridTemplateColumns = 'repeat(' + fit(grid, 250, 10) + ', minmax(0, 1fr))';
+    grid.replaceChildren(...M.list.map(mixCard));
+    grid.hidden = !M.list.length;
+    $('mixes-empty').hidden = M.list.length > 0;
+    document.querySelectorAll('.mix-note').forEach((e) => { e.hidden = !M.note; e.textContent = M.note || ''; });
+    showResults();
+    const o = M.open;
+    if ((o ? o.id : null) !== mixSeen) {
+      if (o && mixSeen === null) $('scroll').scrollTop = 0;
+      mixSeen = o ? o.id : null;
+      disarm();
+      if (o && mixNew) { $('mix-name').value = o.name; $('mix-name').focus(); $('mix-name').select(); }
+      mixNew = false;
+    }
+    if (!o) { mixKey = ''; return; }
+    if (!mixNamed()) $('mix-name').value = o.name;
+    $('mix-sub').textContent = mixLine(o) + (o.off ? '. ' + plural(o.off, 'song waits', 'songs wait') + ' for a service that is off' : '');
+    $('mix-play').disabled = $('mix-shuffle').disabled = o.count <= o.off;
+    $('mix-queue').disabled = $('mix-export').disabled = !o.count;
+    $('mix-empty').hidden = o.count > 0;
+    $('mix-hint').hidden = !o.count;
+    renderAdding();
+    const key = JSON.stringify([o.id, o.items]);
+    if (key === mixKey) return;
+    mixKey = key;
+    cover($('mix-cover'), o);
+    const list = $('mix-list');
+    const had = list.contains(document.activeElement) ? Number(document.activeElement.closest('.q-row').dataset.id) : null;
+    list.replaceChildren(...o.items.map((it, i) => mixRow(it, i, o.items.length)));
+    const want = mixFocus != null ? mixFocus : had;
+    mixFocus = null;
+    const row = want != null && list.querySelector('.q-row[data-id="' + want + '"] .q-main');
+    if (row) row.focus();
+  }
+  // Add songs / Done on the open mix, and the dock's words on what is going on.
+  function renderAdding() {
+    const a = adding();
+    // The + on each search result says where it adds to.
+    if (target() !== mixTarget) { mixTarget = target(); if (R) renderSearch(); }
+    const b = $('mix-adding');
+    const here = !!(a && M && M.open && a.id === M.open.id);
+    b.setAttribute('aria-pressed', here ? 'true' : 'false');
+    b.textContent = here ? 'Done adding' : 'Add songs';
+    const r = S.mixes && S.mixes.reading;
+    const mode = $('mode');
+    mode.hidden = !a && !r;
+    document.querySelector('.dtools').classList.toggle('busy', !!a || !!r);
+    if (r) mode.dataset.svc = r.svc; else delete mode.dataset.svc;
+    $('mode-what').textContent = r ? r.title || 'This page' : a ? a.name : '';
+    $('mode-sub').textContent = r ? (r.total ? r.count + ' of ' + Math.min(r.total, 200) + ' songs' : plural(r.count, 'song', 'songs')) : a ? 'Every + adds here' + (a.n ? ' \u00b7 ' + a.n + ' added' : '') : '';
+    mode.title = r ? 'Reading the songs of this page into a new mix' : a ? 'Adding to "' + a.name + '"' : '';
+    $('mode-end').textContent = r ? 'Stop' : 'Done';
+  }
+  // Delete asks once more on the button itself, as clearing the history does.
+  let armed = 0;
+  function disarm() { clearTimeout(armed); armed = 0; $('mix-delete').textContent = 'Delete'; $('mix-delete').classList.remove('sure'); }
+
+  // The "Add to a mix" list, over the page like the like list.
+  let pickShown = false;
+  let pickKey = '';
+  function renderMixPick() {
+    const st = S.mixes || {};
+    const box = $('mix-pick');
+    box.hidden = !st.pick;
+    $('mix-btn').setAttribute('aria-expanded', st.pick ? 'true' : 'false');
+    $('mix-btn').classList.toggle('on', !!st.pick);
+    if (!st.pick) { if (pickShown) { pickShown = false; $('mp-name').value = ''; $('mix-btn').focus(); } return; }
+    const np = S.nowPlaying;
+    const can = !!(np && np.canQueue);
+    $('mp-title').textContent = can ? 'Add to a mix' : 'Mixes';
+    $('mp-for').textContent = can ? [np.title, np.artist].filter(Boolean).join(' \u00b7 ') : np ? 'This song has no link of its own to add.' : 'Play a song to add it to a mix.';
+    const p = st.page;
+    $('mp-page').hidden = !p;
+    if (p) {
+      $('mp-page').dataset.svc = p.svc;
+      $('mp-page-t').textContent = p.title || 'The page on screen';
+      $('mp-page-s').textContent = 'The page on screen' + (p.total ? ' \u00b7 ' + plural(p.total, 'song', 'songs') : '') + (p.total > 200 ? ', the first 200' : '');
+    }
+    $('mp-status').textContent = (M && M.note) || (M && M.list.length ? '' : 'No mixes yet. Name one above.');
+    const list = (M && M.list) || [];
+    const key = JSON.stringify([list, st.has, can]);
+    if (key !== pickKey) {
+      pickKey = key;
+      const at = Array.from($('mp-list').children).indexOf(document.activeElement);
+      $('mp-list').replaceChildren(...list.map((m) => {
+        const inIt = st.has.includes(m.id);
+        const b = make('button', 'lp-row' + (inIt ? ' liked' : ''));
+        b.type = 'button';
+        b.dataset.mix = m.id;
+        const c = make('span', 'cover');
+        cover(c, m);
+        const t = make('span', 't');
+        t.append(make('b', '', m.name), make('span', '', plural(m.count, 'song', 'songs')));
+        b.append(c, t);
+        if (can) b.appendChild(make('span', 'lp-state', inIt ? 'In this mix' : 'Add'));
+        b.title = can ? (inIt ? 'Already in ' : 'Add to ') + '"' + m.name + '"' : 'Open "' + m.name + '"';
+        b.addEventListener('click', () => {
+          if (!can) { post({ cmd: 'mixOpen', id: m.id }); post({ cmd: 'homePanel', open: true }); return; }
+          if (!inIt) post({ cmd: 'mixAddPlaying', id: m.id });
+        });
+        return b;
+      }));
+      if (at >= 0 && $('mp-list').children[at]) $('mp-list').children[at].focus();
+    }
+    placeLikePick(box, $('mix-btn'));
+    if (!pickShown) { pickShown = true; ($('mp-list').firstElementChild || $('mp-name')).focus(); }
+  }
+  function pickKeys(e) {
+    if (e.key === 'Escape') { e.preventDefault(); post({ cmd: 'mixPick', open: false }); return true; }
+    const rows = [$('mp-page')].concat(Array.from($('mp-list').children)).filter((r) => !r.hidden);
+    const i = rows.indexOf(document.activeElement);
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && rows.length) {
+      e.preventDefault();
+      rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))].focus();
+      return true;
+    }
+    if (e.key === 'Tab') {
+      const all = Array.from($('mix-pick').querySelectorAll('button, input')).filter((x) => !x.disabled && x.offsetParent);
+      const edge = e.shiftKey ? all[0] : all[all.length - 1];
+      if (document.activeElement === edge) { e.preventDefault(); (e.shiftKey ? all[all.length - 1] : all[0]).focus(); return true; }
+    }
+    return false;
+  }
+  function wireMixes() {
+    const make1 = (from) => { mixNew = true; clearBox(); post({ cmd: 'mixNew', from }); };
+    const id = () => M && M.open && M.open.id;
+    $('mix-new').addEventListener('click', () => make1());
+    $('q-save').addEventListener('click', () => make1('queue'));
+    $('mix-import').addEventListener('click', () => post({ cmd: 'mixImport' }));
+    $('mix-export').addEventListener('click', () => post({ cmd: 'mixExport', id: id() }));
+    $('mix-back').addEventListener('click', () => post({ cmd: 'mixOpen', id: null }));
+    $('mix-play').addEventListener('click', () => post({ cmd: 'mixPlay', id: id() }));
+    $('mix-shuffle').addEventListener('click', () => post({ cmd: 'mixPlay', id: id(), shuffle: true }));
+    $('mix-queue').addEventListener('click', () => { post({ cmd: 'mixQueue', id: id() }); const b = $('mix-queue'); b.textContent = 'Added'; setTimeout(() => { b.textContent = 'Add to queue'; }, 1500); });
+    $('mix-adding').addEventListener('click', () => {
+      const on = $('mix-adding').getAttribute('aria-pressed') !== 'true';
+      post({ cmd: 'mixAdding', id: on ? id() : null });
+      if (on) $('q').focus();
+    });
+    $('mix-delete').addEventListener('click', () => {
+      if (armed) { disarm(); post({ cmd: 'mixDelete', id: id() }); $('q').focus(); return; }
+      $('mix-delete').textContent = 'Delete this mix?';
+      $('mix-delete').classList.add('sure');
+      armed = setTimeout(disarm, 4000);
+    });
+    const name = $('mix-name');
+    const keep = () => { const o = M && M.open; if (!o) return; if (name.value.trim() && name.value.trim() !== o.name) post({ cmd: 'mixRename', id: o.id, name: name.value }); else name.value = o.name; };
+    name.addEventListener('change', keep);
+    name.addEventListener('blur', keep);
+    name.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); name.blur(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); name.value = M.open.name; name.blur(); }
+    });
+    $('mode-end').addEventListener('click', () => post(S.mixes.reading ? { cmd: 'mixReadStop' } : { cmd: 'mixAdding', id: null }));
+    $('mix-btn').addEventListener('click', () => post({ cmd: 'mixPick', open: !(S && S.mixes && S.mixes.pick) }));
+    $('mp-close').addEventListener('click', () => post({ cmd: 'mixPick', open: false }));
+    $('mp-page').addEventListener('click', () => { clearBox(); post({ cmd: 'mixFromPage' }); });
+    $('mp-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const np = S && S.nowPlaying;
+      const can = !!(np && np.canQueue);
+      if (!can) clearBox();
+      post({ cmd: 'mixNew', name: $('mp-name').value, from: can ? 'playing' : undefined });
+      $('mp-name').value = '';
+    });
+    $('q-undo').addEventListener('click', () => post({ cmd: 'queueRestore' }));
   }
 
   // ---- queue -------------------------------------------------------------------------------
@@ -662,18 +928,21 @@
     x.appendChild(xIcon());
     x.addEventListener('click', () => post({ cmd: 'queueRemove', id: it.id }));
     li.appendChild(x);
-    // Drag to reorder.
+    wireDrag(li, it.id, (from) => post({ cmd: 'queueMove', id: from, to: i }));
+    return li;
+  }
+  // Drag to reorder: `drop` gets the id of the row let go over this one.
+  function wireDrag(li, id, drop) {
     li.draggable = true;
-    li.addEventListener('dragstart', (e) => { dragId = it.id; li.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(it.id)); });
+    li.addEventListener('dragstart', (e) => { dragId = id; li.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(id)); });
     li.addEventListener('dragend', () => { dragId = null; li.classList.remove('dragging'); document.querySelectorAll('.q-row.over').forEach((r) => r.classList.remove('over')); });
     li.addEventListener('dragover', (e) => { if (dragId == null) return; e.preventDefault(); li.classList.add('over'); });
     li.addEventListener('dragleave', () => li.classList.remove('over'));
     li.addEventListener('drop', (e) => {
       e.preventDefault();
       li.classList.remove('over');
-      if (dragId != null && dragId !== it.id) post({ cmd: 'queueMove', id: dragId, to: i });
+      if (dragId != null && dragId !== id) drop(dragId);
     });
-    return li;
   }
   function renderQueue() {
     const Q = S.queue || { items: [], open: false };
@@ -691,13 +960,15 @@
     tag.hidden = !n;
     tag.textContent = n > 99 ? '99+' : String(n);
     // In a narrow window the panel covers the page; the scrim behind it closes it.
-    if (!(S.likes && S.likes.finder)) $('scrim').hidden = !((open || lyricsOpen) && !Q.beside);
+    if (!(S.likes && S.likes.finder)) $('scrim').hidden = !((open || lyricsOpen) && !Q.beside) && !(S.mixes && S.mixes.pick);
     if (!open) return;
     $('q-count').textContent = n ? plural(n, 'song', 'songs') : '';
     $('q-shuffle').disabled = n < 2;
     $('q-clear').disabled = !n && !Q.note;
+    $('q-save').disabled = !n && !Q.now;
+    $('q-undo').hidden = !Q.undo;
     $('q-note').hidden = !Q.note;
-    $('q-note').textContent = Q.note || '';
+    $('q-note-t').textContent = Q.note || '';
     $('q-now').hidden = !Q.now;
     $('q-next').hidden = !n || !Q.now;
     $('q-empty').hidden = !!n;
@@ -911,7 +1182,7 @@
       const shown = side.items.filter(keep);
       // Redraw only when the list itself changed, so artwork does not flicker.
       const hits = col.querySelector('.hits');
-      const key = side.id + ' ' + filter + ' ' + JSON.stringify(side.items);
+      const key = side.id + ' ' + filter + ' ' + target() + ' ' + JSON.stringify(side.items);
       if (hits.dataset.key !== key) {
         const had = hits.contains(document.activeElement) ? Array.prototype.indexOf.call(hits.querySelectorAll('.hit'), document.activeElement) : -1;
         hits.dataset.key = key;
@@ -1142,6 +1413,7 @@
   $('home-btn').addEventListener('click', () => {
     // Home always opens on Home itself, not on the last results.
     clearBox();
+    if (M && M.open) post({ cmd: 'mixOpen', id: null });
     if (S && S.homeOpen) { $('q').focus(); } else post({ cmd: 'homePanel', open: true });
   });
   $('settings-btn').addEventListener('click', () => post({ cmd: 'settings', open: !(S && S.settingsOpen) }));
@@ -1187,9 +1459,11 @@
   Services.wireHearts($('hearts'), post);
   $('lp-close').addEventListener('click', closeLikePick);
   $('scrim').addEventListener('pointerdown', () => {
-    if (S && S.likes && S.likes.finder) closeLikePick(); else post({ cmd: S && S.lyrics && S.lyrics.open ? 'lyricsPanel' : 'queuePanel', open: false });
+    if (S && S.mixes && S.mixes.pick) post({ cmd: 'mixPick', open: false });
+    else if (S && S.likes && S.likes.finder) closeLikePick(); else post({ cmd: S && S.lyrics && S.lyrics.open ? 'lyricsPanel' : 'queuePanel', open: false });
   });
   wireLyrics();
+  wireMixes();
   $('queue-btn').addEventListener('click', () => post({ cmd: 'queuePanel', open: !(S && S.queue && S.queue.open) }));
   $('q-close').addEventListener('click', () => post({ cmd: 'queuePanel', open: false }));
   $('q-shuffle').addEventListener('click', () => post({ cmd: 'queueShuffle' }));
@@ -1225,9 +1499,10 @@
     const f = S && S.likes && S.likes.finder;
     if (b && f && b.dataset.svc !== f.svc) post({ cmd: 'likeSong', svc: b.dataset.svc, from: f.from, title: f.title, artist: f.artist });
   });
-  window.addEventListener('resize', () => { if (!$('like-pick').hidden) placeLikePick(); });
+  window.addEventListener('resize', () => { if (!$('like-pick').hidden) placeLikePick(); if (!$('mix-pick').hidden) renderMixPick(); });
   document.addEventListener('keydown', (e) => {
     if (!$('like-pick').hidden && likePickKeys(e)) return;
+    if (!$('mix-pick').hidden && pickKeys(e)) return;
     // Escape inside the side panel closes it.
     if (e.key === 'Escape' && S && S.lyrics && S.lyrics.open && $('lyrics').contains(document.activeElement)) {
       e.preventDefault();
@@ -1253,16 +1528,18 @@
     const q = $('q');
     if (document.activeElement !== q && !$('results').hidden) { q.focus(); return; }
     if (q.value) { e.preventDefault(); clearBox(); return; }
+    if (M && M.open) { e.preventDefault(); post({ cmd: 'mixOpen', id: null }); return; }
     post({ cmd: 'homePanel', open: false });
   });
   // Shelves show as many items as fit; refit when the window changes size.
   let refit = 0;
-  new ResizeObserver(() => { cancelAnimationFrame(refit); refit = requestAnimationFrame(renderHome); }).observe($('home-body'));
+  new ResizeObserver(() => { cancelAnimationFrame(refit); refit = requestAnimationFrame(() => { renderHome(); renderMixes(); }); }).observe($('home-body'));
 
   window.dp = Object.freeze({
     update(state) { S = state; render(); },
     search(r) { R = r; renderSearch(); },
     home(h) { H = h; renderHome(); },
+    mixes(m) { M = m; renderMixes(); if (S) renderMixPick(); },
     lyrics(l) { L = l; renderLyrics(); lyFollow(); },
   });
   post({ cmd: 'ready' });

@@ -17,7 +17,8 @@ use duetport_core::{
     lyrics::{Lyrics, Status as LyricsStatus},
     popup::Popup,
     presence::{Presence, Update},
-    protocol::{self, FrameCmd, PageMsg},
+    mixes::{self, Added, Mixes},
+    protocol::{self, FrameCmd, MixFrom, PageMsg},
     queue::{self, NewItem, Queue},
     search::{Hit, Kind, Search},
     settings::{Settings, WindowBounds},
@@ -106,6 +107,11 @@ pub struct App {
     /// The mixed queue and its file.
     pub queue: Queue,
     pub queue_path: PathBuf,
+    /// The user's own playlists and their file.
+    pub mixes: Mixes,
+    pub mixes_path: PathBuf,
+    /// While a page is read: when it last said so.
+    pub reading_since: Option<Instant>,
     /// The lyrics panel. It shares the queue panel's place: one of the two is open at a time.
     pub lyrics: Lyrics,
     /// The hold last sent to each page (`None`: not sent to its current document yet).
@@ -115,6 +121,9 @@ pub struct App {
     pub toaster: crate::toast::Toaster,
     /// When the queue last asked a service to start a song (the self-test reads it).
     pub queue_started_ms: Option<u64>,
+    /// A song played out here (the hold missed it) while the next one is elsewhere, or nothing is
+    /// to follow: if the site now goes on by itself, that is paused.
+    pub rolled: std::cell::Cell<Option<(Svc, Instant)>>,
     /// The Discord status: what it should show, and the link that shows it.
     pub presence: Presence,
     pub discord: Discord,
@@ -122,9 +131,14 @@ pub struct App {
 
 /// How long after Skip ad the site's ad may still show before its view is brought up.
 const SKIP_GRACE_MS: u128 = 300;
+/// A site's own next song starts this soon after a song that played out (SoundCloud: 1.9 s seen).
+const ROLL_MS: u128 = 4_000;
 /// How long a hidden page stays shown at 1 px for its player to load.
 /// SoundCloud takes up to 8 s from the press to the first sound.
 const WAKE_MS: u128 = 20_000;
+
+/// Reading a page's songs is given up when nothing more comes in for this long.
+const READ_IDLE_MS: u128 = 12_000;
 
 /// Saved at most this often while music plays (and always on quit).
 const HISTORY_SAVE_SECS: u64 = 30;
@@ -183,6 +197,9 @@ impl App {
         }
         log(format!("service {} switched {}", svc.key(), if on { "on" } else { "off" }));
         if !on {
+            if self.mixes.reading.as_ref().is_some_and(|r| r.svc == svc) {
+                self.stop_reading("its service was switched off");
+            }
             if self.likes.finder.as_ref().is_some_and(|f| f.svc == svc) {
                 self.likes.close();
             }
@@ -204,6 +221,7 @@ impl App {
         self.apply_visibility();
         self.push_search();
         self.push_home();
+        self.push_mixes();
     }
 
     // ---- layout and visibility --------------------------------------------------------------
@@ -272,7 +290,7 @@ impl App {
     /// the chosen service shows. A service page is its own window on top of the frame, so it
     /// steps aside while the like list is open.
     fn panel_open(&self) -> bool {
-        self.settings_open || self.search.open || self.likes.finder.is_some() || (self.side_open() && !self.queue_beside())
+        self.settings_open || self.search.open || self.likes.finder.is_some() || self.mixes.pick || (self.side_open() && !self.queue_beside())
     }
 
     /// The page the user sees. One that could not load stays hidden: the frame says so instead
@@ -289,10 +307,10 @@ impl App {
         !self.panel_open() && svc == self.player.shown && !self.player.get(svc).load_failed
     }
 
-    /// A page a like search runs in, kept shown outside the window while hidden: a hidden page
+    /// A page a like search runs in or whose songs are being read, kept shown outside the window while hidden: a hidden page
     /// draws no frames (0 in 4 s), and since 2026-12-20 Spotify then draws no like buttons.
     fn offstage(&self, svc: Svc) -> bool {
-        !self.up(svc) && self.likes.finder.as_ref().is_some_and(|f| f.svc == svc)
+        !self.up(svc) && (self.likes.finder.as_ref().is_some_and(|f| f.svc == svc) || self.mixes.reading.as_ref().is_some_and(|r| r.svc == svc))
     }
 
     pub fn apply_visibility(&self) {
@@ -310,6 +328,7 @@ impl App {
         }
         self.player.shown = svc;
         self.settings_open = false;
+        self.mixes.pick = false;
         self.close_likes();
         // Shown for real now: give a page that was woken at 1 px its full size at once.
         if self.waking[svc.idx()].take().is_some() {
@@ -376,6 +395,8 @@ impl App {
         let mut q = self.queue.to_json();
         q["beside"] = json!(self.queue_beside());
         o.insert("queue".into(), q);
+        let track = self.player.now_playing(self.now_ms()).filter(|n| !n.in_ad).and_then(|n| Some((n.svc, n.track?.link?)));
+        o.insert("mixes".into(), self.mixes.state_json(track.as_ref().map(|(s, l)| (*s, l.as_str()))));
         o.insert("lyrics".into(), json!({ "open": self.lyrics.open, "beside": self.queue_beside() }));
         o.insert("sleep".into(), self.sleep.to_json(self.now_ms()));
         if let Some(n) = o.get_mut("nowPlaying").and_then(Value::as_object_mut) {
@@ -599,6 +620,7 @@ impl App {
         self.sync_lyrics();
         self.check_sleep();
         self.check_popup();
+        self.check_reading();
         self.check_discord();
         // While a search runs, ask the pages for their results. Asking from here keeps working
         // when a hidden page's own timers are slowed down.
@@ -641,6 +663,7 @@ impl App {
             self.save_settings();
         }
         self.save_queue();
+        self.save_mixes();
         if self.history.dirty && self.last_history_save.elapsed().as_secs() >= HISTORY_SAVE_SECS {
             self.save_history();
         }
@@ -671,6 +694,7 @@ impl App {
         self.search.open = open;
         if open {
             self.settings_open = false;
+            self.mixes.pick = false;
             let _ = self.frame.focus();
         }
         self.apply_visibility();
@@ -877,6 +901,175 @@ impl App {
         self.push_state();
     }
 
+    /// A + was pressed: the song goes to the mix being added to, else to the queue.
+    pub fn add_song(&mut self, n: NewItem, from: &str) {
+        match self.mixes.adding() {
+            Some(id) => {
+                self.mix_add(id, n, from);
+            }
+            None => self.queue_add(n, from),
+        }
+    }
+
+    // ---- mixes ---------------------------------------------------------------------------------
+
+    pub fn save_mixes(&mut self) {
+        if self.mixes.dirty
+            && let Err(e) = self.mixes.save(&self.mixes_path)
+        {
+            log(format!("mixes not saved: {e}"));
+        }
+    }
+
+    pub fn push_mixes(&self) {
+        if self.frame_ready {
+            let on = Svc::ALL.map(|s| self.settings.is_on(s));
+            let _ = self.frame.evaluate_script(&format!("window.dp && window.dp.mixes({})", self.mixes.to_json(&on)));
+        }
+    }
+
+    /// After any change to a mix: to disk, to the window, and the dock's part of it.
+    fn mixes_changed(&mut self) {
+        self.save_mixes();
+        self.push_mixes();
+        self.push_state();
+    }
+
+    fn mix_add(&mut self, id: u32, n: NewItem, from: &str) -> Added {
+        let svc = n.svc;
+        let r = self.mixes.add(id, n);
+        log(format!("mix: a {} song from {from}: {r:?}", svc.key()));
+        self.mixes_changed();
+        r
+    }
+
+    /// The song playing now, when it has a link to keep.
+    fn playing_song(&self) -> Option<NewItem> {
+        let n = self.player.now_playing(self.now_ms()).filter(|n| !n.in_ad)?;
+        let t = n.track?;
+        Some(NewItem { svc: n.svc, link: t.link?, title: t.title, artist: t.artist, art: t.artwork })
+    }
+
+    /// Shows Home with the open mix's list (or the note about why there is none).
+    fn show_mixes(&mut self) {
+        if self.search.open {
+            self.mixes_changed();
+        } else {
+            self.push_mixes();
+            self.set_home_open(true);
+            self.save_mixes();
+        }
+    }
+
+    /// The pages' own + says where it adds to.
+    fn sync_adding(&self) {
+        let arg = json!({ "mix": self.mixes.adding_name() });
+        for svc in Svc::ALL {
+            self.page_cmd(svc, "addTo", Some(arg.clone()));
+        }
+    }
+
+    fn seed() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7)
+    }
+
+    fn play_mix(&mut self, id: u32, song: Option<u32>, shuffle: bool) {
+        let Some(name) = self.mixes.get(id).map(|m| m.name.clone()) else { return };
+        let mut songs = self.mixes.songs(id, song);
+        if shuffle {
+            queue::shuffle(&mut songs, Self::seed());
+        }
+        log(format!("mix: play {} songs{}", songs.len(), if shuffle { ", shuffled" } else { "" }));
+        let fx = self.queue.replace(songs, &name, &self.player, self.now_ms());
+        if fx.is_empty() {
+            self.mixes.note = Some("The services of these songs are switched off. Turn one on in Settings.".into());
+            self.mixes_changed();
+        }
+        self.apply_queue(fx);
+    }
+
+    /// Opens or closes the "Add to a mix" list. Opening it asks the page on screen whether it is
+    /// an album or playlist, to offer it as a new mix.
+    pub fn set_mix_pick(&mut self, open: bool) {
+        let was_up = Svc::ALL.into_iter().find(|s| self.up(*s));
+        if open {
+            self.close_likes();
+            self.mixes.page = None;
+            self.mixes.note = None;
+            if let Some(s) = was_up {
+                self.page_cmd(s, "pageInfo", None);
+            }
+        }
+        self.mixes.pick = open;
+        self.apply_visibility();
+        self.push_mixes();
+        self.push_state();
+    }
+
+    /// Reads the page offered in the list into a new mix. The page is on screen meanwhile.
+    fn read_page(&mut self) {
+        let Some((svc, title, total)) = self.mixes.page.take() else { return };
+        if self.mixes.reading.is_some() {
+            return;
+        }
+        let id = self.mixes.start_reading(svc, title, total);
+        log(format!("mix: reading the songs of a {} page ({} listed)", svc.key(), total.map_or("unknown".into(), |t| t.to_string())));
+        self.reading_since = Some(Instant::now());
+        self.set_mix_pick(false);
+        self.page_cmd(svc, "readPage", Some(json!({ "id": id })));
+    }
+
+    fn stop_reading(&mut self, why: &str) {
+        if let Some(r) = self.mixes.reading.take() {
+            log(format!("mix: reading stopped after {} songs: {why}", r.count));
+            self.page_cmd(r.svc, "readStop", None);
+            self.apply_visibility();
+            self.push_state();
+        }
+    }
+
+    /// A page that went away or hangs never answers: give up when nothing more comes in.
+    fn check_reading(&mut self) {
+        let (Some(r), Some(at)) = (&self.mixes.reading, self.reading_since) else { return };
+        if at.elapsed().as_millis() >= READ_IDLE_MS {
+            let label = r.svc.label();
+            self.stop_reading("no answer");
+            self.mixes.note = Some(format!("{label} did not answer, so no mix was made. Try again."));
+            self.show_mixes();
+        }
+    }
+
+    pub fn export_mix(&self, id: u32, path: &std::path::Path) -> bool {
+        let Some(bytes) = self.mixes.export(id) else { return false };
+        let r = std::fs::write(path, bytes);
+        log(format!("mix: exported ({})", if r.is_ok() { "ok" } else { "failed" }));
+        r.is_ok()
+    }
+
+    pub fn import_mix(&mut self, path: &std::path::Path) {
+        let size = std::fs::metadata(path).map_or(0, |m| m.len());
+        let bytes = if size <= mixes::MAX_FILE as u64 { std::fs::read(path).ok() } else { None };
+        let r = bytes.map_or(Err("That file could not be read.".into()), |b| self.mixes.import(&b));
+        log(format!("mix: import {}", if r.is_ok() { "ok" } else { "refused" }));
+        if let Err(e) = r {
+            self.mixes.note = Some(e);
+        }
+        self.show_mixes();
+    }
+
+    /// The user picked a file in Windows' own dialog.
+    pub fn on_mix_file(&mut self, id: Option<u32>, path: PathBuf) {
+        match id {
+            Some(id) => {
+                if !self.export_mix(id, &path) {
+                    self.mixes.note = Some("Windows could not save the file there.".into());
+                    self.push_mixes();
+                }
+            }
+            None => self.import_mix(&path),
+        }
+    }
+
     /// The pages hold each song just before its end while something should follow it: a queued
     /// song, or the sleep timer set to the end of the song.
     fn sync_hold(&mut self) {
@@ -960,6 +1153,9 @@ impl App {
     pub fn page_cmd(&self, svc: Svc, cmd: &str, arg: Option<Value>) {
         let Some(view) = self.view(svc) else { return };
         if matches!(cmd, "play" | "toggle" | "next" | "previous" | "pick" | "openPick" | "open") {
+            if self.rolled.get().is_some_and(|(s, _)| s == svc) {
+                self.rolled.set(None); // asked for: not the site's own doing
+            }
             self.wake(svc);
         }
         let js = format!(
@@ -1114,9 +1310,37 @@ impl App {
                     svc.key(),
                     if held { format!("held, {:.2} s before the end{}", left.unwrap_or(f64::NAN), if forced { ", media paused directly" } else { "" }) } else { "played out".into() }
                 ));
-                return self.on_ended(svc);
+                let wanted = self.sleep.wants_hold() || self.queue.wants_hold();
+                self.on_ended(svc);
+                let elsewhere = self.queue.now().is_none_or(|n| n.item.svc != svc);
+                self.rolled.set((!held && wanted && elsewhere).then(|| (svc, Instant::now())));
+                return;
             }
-            PageMsg::QueueAdd { link, title, artist, art } => return self.queue_add(NewItem { svc, link, title, artist, art }, "its page"),
+            PageMsg::QueueAdd { link, title, artist, art } => return self.add_song(NewItem { svc, link, title, artist, art }, "its page"),
+            PageMsg::ListPage(p) => {
+                if self.mixes.pick && self.player.shown == svc {
+                    self.mixes.page = p.map(|(title, total)| (svc, title, total));
+                    self.push_state();
+                }
+                return;
+            }
+            PageMsg::PageProgress { id, count } => {
+                if let Some(r) = self.mixes.reading.as_mut().filter(|r| r.svc == svc && r.id == id) {
+                    r.count = count;
+                    self.reading_since = Some(Instant::now());
+                    self.push_state();
+                }
+                return;
+            }
+            PageMsg::PageSongs { id, songs } => {
+                if self.mixes.reading.as_ref().is_none_or(|r| r.svc != svc || r.id != id) {
+                    return;
+                }
+                let (n, total) = (songs.songs.len(), songs.total);
+                self.mixes.finish_reading(svc, id, songs);
+                log(format!("mix: read {n} songs of {} from {}", total.map_or("?".into(), |t| t.to_string()), svc.key()));
+                return self.show_mixes();
+            }
             PageMsg::Lyrics { title, artist, found } => {
                 // The song may have changed since the last tick.
                 self.sync_lyrics();
@@ -1139,6 +1363,12 @@ impl App {
             && *playing != self.player.get(svc).playing
         {
             log(format!("{} {} at {:.2} s", svc.key(), if *playing { "plays" } else { "stops" }, t.unwrap_or(f64::NAN)));
+        }
+        if matches!(msg, PageMsg::Playback { playing: true, .. })
+            && self.rolled.get().is_some_and(|(s, at)| s == svc && at.elapsed().as_millis() < ROLL_MS)
+        {
+            log(format!("{} went on with a song of its own; pausing it", svc.key()));
+            return self.page_cmd(svc, "pause", None);
         }
         match &msg {
             PageMsg::Ready => self.media_started[svc.idx()].set(false),
@@ -1171,6 +1401,13 @@ impl App {
             let m = self.player.get(svc).muted;
             if let Some(view) = self.view(svc) {
                 let _ = views::set_muted(view, m);
+            }
+            if self.mixes.adding().is_some() {
+                self.sync_adding();
+            }
+            if let Some(d) = self.search.again(svc, self.now_ms()) {
+                log(format!("search {}: asked again, {} has a new page", d.id, svc.key()));
+                self.send_searches(vec![d]);
             }
             // So does the volume (the new document starts at full).
             let v = self.settings.volume(svc);
@@ -1210,6 +1447,7 @@ impl App {
                         log(format!("startup: frame ready at {} ms", self.now_ms()));
                     }
                     self.push_home();
+                    self.push_mixes();
                     self.push_lyrics();
                 }
                 self.push_state();
@@ -1250,6 +1488,7 @@ impl App {
                 self.settings_open = open;
                 if open {
                     self.close_likes();
+                    self.mixes.pick = false;
                 }
                 if open && self.search.open {
                     self.search.open = false;
@@ -1351,16 +1590,11 @@ impl App {
                 // A YouTube Music subtitle reads "Artist · Album · 3:12": the artist is the first part.
                 let artist = hit.subtitle.split(" · ").next().unwrap_or("").to_string();
                 let n = NewItem { svc, link, title: hit.title.clone(), artist, art: hit.art.clone() };
-                self.queue_add(n, "search");
+                self.add_song(n, "search");
             }
             FrameCmd::QueueAddPlaying => {
-                let np = self.player.now_playing(self.now_ms()).filter(|n| !n.in_ad);
-                let n = np.and_then(|n| {
-                    let t = n.track?;
-                    Some(NewItem { svc: n.svc, link: t.link?, title: t.title, artist: t.artist, art: t.artwork })
-                });
-                match n {
-                    Some(n) => self.queue_add(n, "the player"),
+                match self.playing_song() {
+                    Some(n) => self.add_song(n, "the player"),
                     None => log("queue: the playing song has no link to add"),
                 }
             }
@@ -1377,8 +1611,7 @@ impl App {
                 self.apply_queue(fx);
             }
             FrameCmd::QueueShuffle => {
-                let seed = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
-                let fx = self.queue.shuffle(seed);
+                let fx = self.queue.shuffle(Self::seed());
                 self.apply_queue(fx);
             }
             FrameCmd::QueueClear => {
@@ -1386,6 +1619,92 @@ impl App {
                 log("queue: cleared");
                 self.apply_queue(fx);
             }
+            FrameCmd::QueueRestore => {
+                let fx = self.queue.restore();
+                self.apply_queue(fx);
+            }
+            FrameCmd::MixNew { name, from } => {
+                let songs = match from {
+                    MixFrom::Nothing => Vec::new(),
+                    MixFrom::Queue => self.queue.songs(),
+                    MixFrom::Playing => self.playing_song().into_iter().collect(),
+                };
+                let n = songs.len();
+                let id = self.mixes.create(&name, songs);
+                log(format!("mix: new from {from:?}, {n} songs{}", if id.is_none() { ": too many mixes" } else { "" }));
+                if from == MixFrom::Playing && id.is_some() {
+                    // Made from the list over the page: stay there, it shows the song is in.
+                    return self.mixes_changed();
+                }
+                if id.is_some() {
+                    self.mixes.set_open(id);
+                }
+                self.show_mixes();
+            }
+            FrameCmd::MixOpen(id) => {
+                self.mixes.set_open(id);
+                self.push_mixes();
+            }
+            FrameCmd::MixRename { id, name } => {
+                if self.mixes.rename(id, &name) {
+                    self.sync_adding();
+                }
+                self.mixes_changed();
+            }
+            FrameCmd::MixDelete(id) => {
+                let was = self.mixes.adding();
+                if self.mixes.delete(id) {
+                    log(format!("mix: deleted ({} left)", self.mixes.list().len()));
+                    if was != self.mixes.adding() {
+                        self.sync_adding();
+                    }
+                    self.mixes_changed();
+                }
+            }
+            FrameCmd::MixPlay { id, song, shuffle } => self.play_mix(id, song, shuffle),
+            FrameCmd::MixQueue(id) => {
+                let songs = self.mixes.songs(id, None);
+                let n = self.queue.add_many(songs);
+                log(format!("queue: added {n} songs of a mix ({} waiting)", self.queue.items().len()));
+                self.save_queue();
+                self.push_state();
+            }
+            FrameCmd::MixRemove { id, song } => {
+                if self.mixes.remove(id, song) {
+                    self.mixes_changed();
+                }
+            }
+            FrameCmd::MixMove { id, song, to } => {
+                if self.mixes.move_to(id, song, to) {
+                    self.mixes_changed();
+                }
+            }
+            FrameCmd::MixAddPlaying(id) => match self.playing_song() {
+                Some(n) => {
+                    self.mix_add(id, n, "the player");
+                }
+                None => log("mix: the playing song has no link to add"),
+            },
+            FrameCmd::MixAdding(id) => {
+                self.mixes.set_adding(id);
+                log(format!("mix: every + adds to {}", if self.mixes.adding().is_some() { "a mix" } else { "the queue" }));
+                self.sync_adding();
+                self.push_state();
+            }
+            FrameCmd::MixPick(open) => {
+                if open && from_mini {
+                    self.show_main();
+                }
+                self.set_mix_pick(open);
+            }
+            FrameCmd::MixFromPage => self.read_page(),
+            FrameCmd::MixReadStop => self.stop_reading("by the user"),
+            FrameCmd::MixExport(id) => {
+                if let Some(m) = self.mixes.get(id) {
+                    crate::filedialog::save(self.window.hwnd(), &m.name, id, self.proxy.clone());
+                }
+            }
+            FrameCmd::MixImport => crate::filedialog::open(self.window.hwnd(), self.proxy.clone()),
             FrameCmd::Sleep(set) => {
                 self.sleep = Sleep::set(set, self.now_ms());
                 log(format!("sleep timer: {set:?}"));
@@ -1467,7 +1786,7 @@ impl App {
         }
         let mut b = WindowBuilder::new()
             .with_title("Duetport mini player")
-            .with_inner_size(LogicalSize::new(400.0, 78.0))
+            .with_inner_size(LogicalSize::new(440.0, 78.0))
             .with_resizable(false)
             .with_decorations(false)
             .with_always_on_top(self.settings.mini_on_top)

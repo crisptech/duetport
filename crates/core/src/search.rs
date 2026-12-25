@@ -254,6 +254,17 @@ impl Search {
         out
     }
 
+    /// A new document in this service: a search it was still answering went with the old one, or
+    /// was sent before the page could take it. The same search again, if there is one.
+    pub fn again(&mut self, svc: Svc, now_ms: u64) -> Option<Dispatch> {
+        if !self.searching(svc) {
+            return None;
+        }
+        let s = &mut self.sides[svc.idx()];
+        s.started_ms = now_ms;
+        Some(Dispatch { svc, id: s.id, query: s.query.clone() })
+    }
+
     /// Waiting on this service (it may have sent some results already); the host keeps polling it.
     pub fn searching(&self, svc: Svc) -> bool {
         matches!(self.sides[svc.idx()].status, Status::Searching | Status::Partial)

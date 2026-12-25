@@ -255,6 +255,14 @@
       const head = /^\/[\w-]+\/sets\//.test(location.pathname) && document.querySelector('.fullHero__artwork, .fullHero');
       return { row, link: s.href, title: s.title, artist: s.artist, art: artOf(row) || (head ? artOf(head) : null) };
     },
+    // The playlist or album page on screen. Its rows are drawn as the page is scrolled.
+    listPage() {
+      if (!/^\/[\w-]+\/sets\/[\w-]+/.test(location.pathname)) return null;
+      const list = document.querySelector('.listenDetails .trackList, .l-listen-wrapper .trackList, .trackList');
+      if (!list) return null;
+      const n = Number(t((document.querySelector('.genericTrackCount__title') || {}).textContent).replace(/\D/g, ''));
+      return { title: t((document.querySelector('.fullHero .soundTitle__title') || {}).textContent), total: n || null, rows: () => list.querySelectorAll('.trackList__item') };
+    },
     // Songs: the site's own Play button. Everything else: its page.
     open(it) {
       if (it.kind === 'song' && it.play && it.play.isConnected && !blocked(it.play)) { if (!/^pause/i.test(label(it.play))) it.play.click(); return; }

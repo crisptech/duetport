@@ -5,6 +5,7 @@ pub mod history;
 pub mod layout;
 pub mod likes;
 pub mod lyrics;
+pub mod mixes;
 pub mod paths;
 pub mod policy;
 pub mod popup;

@@ -4,6 +4,7 @@
   const t = (s) => (s || '').replace(/\s+/g, ' ').trim();
   // Result rows say what they are first: "Song • Artist • 3:12" (seen 2026-12-16).
   const KINDS = { song: 'song', video: 'video', album: 'album', single: 'album', ep: 'album', artist: 'artist', playlist: 'playlist', episode: 'episode', podcast: 'podcast', profile: 'profile' };
+  let fallback = 0;
   const LINK = /^(watch|browse|channel|playlist|podcast)\b/;
   const kindOfHref = (h) => /^watch/.test(h) ? 'song' : /^browse\/MPRE/.test(h) ? 'album' : /^channel/.test(h) ? 'artist' : /^playlist/.test(h) ? 'playlist' : /^podcast/.test(h) ? 'episode' : 'other';
   const linkOf = (el) => Array.from(el.querySelectorAll('a[href]')).find((a) => LINK.test(a.getAttribute('href') || '')) || null;
@@ -134,15 +135,18 @@
     },
     // The site's own in-page navigation to the song (seen 2026-12-18: playing 0.24-0.51 s later,
     // no reload). If the address does not follow, the watch address is loaded instead (1.5 s,
-    // reloads the page); it starts playing by itself.
+    // reloads the page); it starts playing by itself. Not once the page has gone anywhere else:
+    // that is a newer song, or a search.
     play(link) {
       const m = /^watch\?v=([A-Za-z0-9_-]{6,40})$/.exec(link);
       if (!m) return;
       const load = () => location.assign(new URL(link, location.origin + '/').href);
       const app = document.querySelector('ytmusic-app');
+      clearTimeout(fallback);
       if (!app) { load(); return; }
+      const was = location.href;
       app.dispatchEvent(new CustomEvent('yt-navigate', { bubbles: true, composed: true, detail: { endpoint: { watchEndpoint: { videoId: m[1] } } } }));
-      setTimeout(() => { if (new URLSearchParams(location.search).get('v') !== m[1]) load(); }, 1500);
+      fallback = setTimeout(() => { if (location.href === was && new URLSearchParams(location.search).get('v') !== m[1]) load(); }, 1500);
     },
     // Home's shelves: quick picks rows and carousel cards, in the page's order.
     picks() {
@@ -209,15 +213,29 @@
     rowAt(el) {
       const row = el && el.closest && el.closest('ytmusic-responsive-list-item-renderer');
       if (!row) return null;
-      const a = Array.from(row.querySelectorAll('a[href]')).find((x) => /^watch\?v=/.test(x.getAttribute('href') || ''));
+      // A song filed as a podcast episode (seen in charts, 2026-12-23) links podcast/<video id>.
+      const hrefs = Array.from(row.querySelectorAll('a[href]')).map((x) => x.getAttribute('href') || '');
+      const ep = hrefs.map((h) => /^podcast\/([\w-]{11})$/.exec(h)).find(Boolean);
+      const link = hrefs.find((h) => /^watch\?v=/.test(h)) || (ep ? 'watch?v=' + ep[1] : null);
       const title = t((row.querySelector('.title') || {}).innerText);
-      if (!a || !title) return null;
+      if (!link || !title) return null;
       const sub = Array.from(row.querySelectorAll('.secondary-flex-columns yt-formatted-string')).map((c) => t(c.innerText)).filter(Boolean).join(' • ');
       const it = item(row, title, sub);
-      if (it.kind !== 'song' && it.kind !== 'video') return null;
+      if (it.kind !== 'song' && it.kind !== 'video' && !ep) return null;
       // Album pages draw no artwork per row; the album's own cover is in the page header's data.
       const head = !it.art && Array.from(document.querySelectorAll('ytmusic-responsive-header-renderer')).find((h) => h.getBoundingClientRect().height);
-      return { row, link: a.getAttribute('href'), title, artist: it.subtitle.split(' · ')[0] || '', art: it.art || (head ? artOf(head) : null) };
+      return { row, link, title, artist: it.subtitle.split(' · ')[0] || '', art: it.art || (head ? artOf(head) : null) };
+    },
+    // The album or playlist page on screen: its name, how many songs it says it has, and its own
+    // rows (not the suggestions below them). Pages left earlier stay in the DOM, undrawn.
+    listPage() {
+      if (!/^\/(playlist|browse\/)/.test(location.pathname)) return null;
+      const drawn = (e) => e.getBoundingClientRect().height > 0;
+      const head = Array.from(document.querySelectorAll('ytmusic-responsive-header-renderer')).find(drawn);
+      const shelf = head && Array.from(document.querySelectorAll('ytmusic-playlist-shelf-renderer, ytmusic-shelf-renderer')).find(drawn);
+      if (!shelf) return null;
+      const n = /([\d,.]+)\s+(?:songs?|tracks?|videos?)\b/i.exec(head.innerText || '');
+      return { title: t((head.querySelector('h1, .title') || {}).innerText), total: n ? Number(n[1].replace(/\D/g, '')) : null, rows: () => shelf.querySelectorAll('ytmusic-responsive-list-item-renderer') };
     },
     // The site's own link: songs and videos start playing, the rest open their page.
     open(it) {

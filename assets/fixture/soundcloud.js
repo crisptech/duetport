@@ -195,6 +195,26 @@
     results.replaceChildren(el('div', 'fullHero', null, [who, el('div', 'fullHero__artwork', null, [art(2)])]), el('ul', 'trackList__list', null, rows));
     setPage('set');
   };
+  // A playlist of `n` songs, 30 drawn at first and the rest as the page is scrolled; every tenth is
+  // for Go+ only, so its button says Unavailable.
+  const renderList = (n) => {
+    const row = (k) => {
+      const p = '/duetport/fxlist' + String(k).padStart(5, '0');
+      songs.set(p, { title: 'List song ' + k, n: k % 3 + 1, freq: 300 });
+      return el('li', 'trackList__item', null, [el('div', 'trackItem', null, [art(k % 3 + 1), playButton(p, k % 10 === 0), link('trackItem__username', '/duetport', BY), link('trackItem__trackTitle', p + '?in=x', 'List song ' + k)])]);
+    };
+    const ul = el('ul', 'trackList__list');
+    let done = 0;
+    const more = () => { for (const to = Math.min(n, done + 30); done < to;) ul.appendChild(row(++done)); };
+    results.replaceChildren(el('div', 'fullHero', null, [link('soundTitle__title', location.pathname, 'Fixture list ' + n), el('div', 'genericTrackCount__title', String(n))]), el('div', 'trackList', null, [ul]));
+    more();
+    const onScroll = () => {
+      if (!ul.isConnected) { removeEventListener('scroll', onScroll, true); return; }
+      if (done < n && ul.getBoundingClientRect().bottom < innerHeight + 400) more();
+    };
+    addEventListener('scroll', onScroll, true);
+    setPage('list');
+  };
   // The track page's frame: its address changes at once, its buttons most of a second later.
   const frame = document.createElement('iframe');
   frame.className = 'webiIframe sc-hidden';
@@ -234,6 +254,7 @@
       if (location.pathname + location.search !== at) return;
       if (kind === 'home') renderHome();
       else if (kind === 'search') { setPage('search'); renderSearch(new URLSearchParams(location.search).get('q') || ''); }
+      else if (kind === 'set' && /\/fxlist(\d+)$/.test(p)) renderList(Number(/(\d+)$/.exec(p)[1]));
       else if (kind === 'set') renderSet();
       else if (kind === 'track') renderTrack(p);
       else { setPage('artist'); results.replaceChildren(el('h2', '', 'An artist page')); }
@@ -256,5 +277,5 @@
   audio.src = srcOf(now);
   drawBar(); drawToggle(); setMeta();
   if (location.pathname === '/') renderHome();
-  window.__fixture = Object.freeze({ ad, signOut, go, state: () => ({ inAd, adsDone, paused: audio.paused, t: audio.currentTime, page, searches, plays, unlikes, empty, now, at: location.pathname, liked: Array.from(liked) }) });
+  window.__fixture = Object.freeze({ ad, signOut, go, list: (n) => go('/duetport/sets/fxlist' + n), state: () => ({ inAd, adsDone, paused: audio.paused, t: audio.currentTime, page, searches, plays, unlikes, empty, now, at: location.pathname, liked: Array.from(liked) }) });
 })();

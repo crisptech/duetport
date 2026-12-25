@@ -6,6 +6,7 @@ mod app;
 mod assets;
 mod discord;
 mod fake_discord;
+mod filedialog;
 mod log;
 mod selftest;
 mod skip;
@@ -17,7 +18,7 @@ mod winutil;
 
 use app::{App, VERSION};
 use duetport_core::{
-    ServiceConfig, Svc, browser_args::browser_args, history::History, paths::strip_verbatim, queue::Queue, settings::Settings, state::Player, update,
+    ServiceConfig, Svc, browser_args::browser_args, history::History, mixes::Mixes, paths::strip_verbatim, queue::Queue, settings::Settings, state::Player, update,
 };
 use log::log;
 use std::{
@@ -53,6 +54,8 @@ pub enum UserEvent {
     Discord(u32, discord::Link),
     /// The song pop-up was clicked.
     ToastClick,
+    /// A file picked in Windows' dialog: to save mix `id` to, or (`None`) to read a mix from.
+    MixFile { id: Option<u32>, path: PathBuf },
 }
 
 const HELP: &str = "Duetport: YouTube Music, Spotify and SoundCloud's web players in one window.
@@ -151,7 +154,7 @@ fn main() {
     if args.selftest.is_some() && args.profile.is_none() {
         // The self-test never touches the real profile.
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        args.profile = Some(std::env::temp_dir().join(format!("duetport-selftest-{stamp}")));
+        args.profile = Some(std::env::temp_dir().join(format!("duetport-selftest-{stamp}-{}", std::process::id())));
     }
     let data = data_dir(&args);
     log::init(&data.join("logs"));
@@ -182,6 +185,10 @@ fn main() {
     let queue_path = data.join("queue.json");
     let (queue, note) = Queue::load(&queue_path);
     log(format!("queue: {note:?}, {} songs waiting", queue.items().len()));
+
+    let mixes_path = data.join("mixes.json");
+    let (mixes, note) = Mixes::load(&mixes_path);
+    log(format!("mixes: {note:?}, {}", mixes.list().len()));
 
     let cfgs = if args.fixture { Svc::ALL.map(ServiceConfig::fixture) } else { Svc::ALL.map(ServiceConfig::real) };
     let shown = Svc::from_key(&settings.last_service).unwrap_or(Svc::Ytm);
@@ -290,12 +297,16 @@ fn main() {
         likes: Default::default(),
         queue,
         queue_path,
+        mixes,
+        mixes_path,
+        reading_since: None,
         lyrics: Default::default(),
         hold_sent: Default::default(),
         sleep: Default::default(),
         popup: Default::default(),
         toaster: toast::Toaster::new(&data, proxy.clone()),
         queue_started_ms: None,
+        rolled: Default::default(),
         presence: Default::default(),
         discord: discord::Discord::new(proxy.clone(), args.fixture),
     };
@@ -368,6 +379,7 @@ fn main() {
                         app.push_state();
                     }
                 }
+                UserEvent::MixFile { id, path } => app.on_mix_file(id, path),
                 UserEvent::SkipPoll => app.on_skip_poll(),
                 UserEvent::Tick => {
                     app.tick();
@@ -389,6 +401,7 @@ fn main() {
                 app.save_settings();
                 app.save_history();
                 app.save_queue();
+                app.save_mixes();
                 log(format!("exit {exit_code}"));
                 app.mini.take();
                 ctx.take();
@@ -400,6 +413,7 @@ fn main() {
             app.save_settings();
             app.save_history();
             app.save_queue();
+            app.save_mixes();
             *control_flow = ControlFlow::ExitWithCode(exit_code);
         }
     });

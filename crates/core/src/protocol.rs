@@ -6,6 +6,8 @@
 use crate::layout::Rect;
 use crate::likes::{self, Match};
 use crate::lyrics;
+use crate::mixes::{self, PageSongs};
+use crate::queue::NewItem;
 use crate::sleep::SleepSet;
 use crate::search::{self, Hit, Kind};
 use crate::svc::{ServiceConfig, Svc};
@@ -74,6 +76,13 @@ pub enum PageMsg {
     Lyrics { title: String, artist: String, found: lyrics::Found },
     /// The user pressed Duetport's add button on a song row inside the service page.
     QueueAdd { link: String, title: String, artist: String, art: Option<String> },
+    /// The page on screen is an album or playlist: its name and how many songs it says it has
+    /// (`None`: it is some other page).
+    ListPage(Option<(String, Option<u32>)>),
+    /// Songs read so far of read `id`.
+    PageProgress { id: u32, count: u32 },
+    /// Read `id` is done.
+    PageSongs { id: u32, songs: PageSongs },
 }
 
 /// Splits `scheme://host[:port]/...` and returns (scheme, lowercased host).
@@ -116,8 +125,12 @@ pub fn blank_popup_ok(url: &str, opener: &str, cfg: &ServiceConfig) -> bool {
 }
 
 fn text(v: &Value) -> String {
-    let s = v.as_str().unwrap_or("").trim();
-    s.chars().take(MAX_TEXT).collect()
+    clean_text(v.as_str().unwrap_or(""))
+}
+
+/// Trimmed and cut to the length kept of any text from a page or a file.
+pub fn clean_text(s: &str) -> String {
+    s.trim().chars().take(MAX_TEXT).collect()
 }
 
 fn num(v: &Value) -> Option<f64> {
@@ -125,7 +138,7 @@ fn num(v: &Value) -> Option<f64> {
 }
 
 /// Only http(s) images, and plain http only from a `.localhost` host (the fixture).
-fn image_url(src: &str) -> Option<String> {
+pub fn image_url(src: &str) -> Option<String> {
     if src.len() > MAX_URL {
         return None;
     }
@@ -200,6 +213,19 @@ pub fn song_link(svc: Svc, s: &str) -> Option<String> {
         Svc::Spotify | Svc::SoundCloud => s.split(['?', '#']).next()?,
     };
     track_link(svc, plain)
+}
+
+/// A song row's parts as a page reads them. `None` without a title or a link of its service.
+fn parse_song(svc: Svc, v: &Value) -> Option<NewItem> {
+    let title = text(&v["title"]);
+    if title.is_empty() {
+        return None;
+    }
+    Some(NewItem { svc, link: song_link(svc, v["link"].as_str()?)?, title, artist: text(&v["artist"]), art: v["art"].as_str().and_then(image_url) })
+}
+
+fn count(v: &Value) -> Option<u32> {
+    u32::try_from(v.as_u64()?).ok()
 }
 
 /// Result-shaped items: no title or no usable idx, dropped.
@@ -314,17 +340,20 @@ pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
         "likeResults" => parse_like_matches(&data)?,
         "ended" => PageMsg::Ended { held: data["held"].as_bool()?, left: num(&data["left"]), forced: data["forced"].as_bool().unwrap_or(false) },
         "queueAdd" => {
-            let title = text(&data["title"]);
-            if title.is_empty() {
-                return None;
-            }
-            PageMsg::QueueAdd {
-                link: song_link(svc, data["link"].as_str()?)?,
-                title,
-                artist: text(&data["artist"]),
-                art: data["art"].as_str().and_then(image_url),
-            }
+            let s = parse_song(svc, &data)?;
+            PageMsg::QueueAdd { link: s.link, title: s.title, artist: s.artist, art: s.art }
         }
+        "listPage" => PageMsg::ListPage((!data.is_null()).then(|| (text(&data["title"]), count(&data["total"])))),
+        "pageProgress" => PageMsg::PageProgress { id: count(&data["id"])?, count: count(&data["count"])? },
+        "pageSongs" => PageMsg::PageSongs {
+            id: count(&data["id"])?,
+            songs: PageSongs {
+                title: text(&data["title"]),
+                total: count(&data["total"]),
+                songs: data["songs"].as_array().map(|a| a.iter().filter_map(|s| parse_song(svc, s)).take(mixes::MAX_SONGS).collect()).unwrap_or_default(),
+                cut: data["cut"].as_bool().unwrap_or(false),
+            },
+        },
         "lyrics" => {
             let found = match data["state"].as_str()? {
                 "none" => lyrics::Found::None,
@@ -424,12 +453,46 @@ pub enum FrameCmd {
     QueueMove { id: u32, to: usize },
     QueueShuffle,
     QueueClear,
+    /// Put back the songs a mix took the place of.
+    QueueRestore,
+    /// Make a mix and open it.
+    MixNew { name: String, from: MixFrom },
+    /// Show this mix as a list, or none.
+    MixOpen(Option<u32>),
+    MixRename { id: u32, name: String },
+    MixDelete(u32),
+    /// Its songs take the queue's place and start: all, or from `song` on, or shuffled.
+    MixPlay { id: u32, song: Option<u32>, shuffle: bool },
+    /// Its songs go to the end of the queue.
+    MixQueue(u32),
+    MixRemove { id: u32, song: u32 },
+    MixMove { id: u32, song: u32, to: usize },
+    /// Add the song playing to this mix.
+    MixAddPlaying(u32),
+    /// From now on every + adds to this mix; `None`: to the queue again.
+    MixAdding(Option<u32>),
+    /// Open or close the "Add to a mix" list.
+    MixPick(bool),
+    /// Make a mix from the album or playlist page behind that list.
+    MixFromPage,
+    /// Stop reading that page; nothing is kept.
+    MixReadStop,
+    MixExport(u32),
+    MixImport,
     /// Set the sleep timer.
     Sleep(SleepSet),
     /// The release JSON the frame fetched (it may be an error body).
     UpdateResult(String),
     OpenUpdate,
     Quit,
+}
+
+/// Where a new mix gets its songs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixFrom {
+    Nothing,
+    Queue,
+    Playing,
 }
 
 /// A button's place: no bigger than a button is, and on a screen.
@@ -440,6 +503,7 @@ fn parse_rect(v: &Value) -> Option<Rect> {
 
 pub fn parse_frame(body: &str) -> Option<FrameCmd> {
     let v: Value = serde_json::from_str(body).ok()?;
+    let num = |k: &str| count(v.get(k)?);
     let svc = || v.get("svc").and_then(Value::as_str).and_then(Svc::from_key);
     Some(match v.get("cmd")?.as_str()? {
         "ready" => FrameCmd::Ready,
@@ -507,6 +571,29 @@ pub fn parse_frame(body: &str) -> Option<FrameCmd> {
         "queueMove" => FrameCmd::QueueMove { id: u32::try_from(v.get("id")?.as_u64()?).ok()?, to: usize::try_from(v.get("to")?.as_u64()?).ok()? },
         "queueShuffle" => FrameCmd::QueueShuffle,
         "queueClear" => FrameCmd::QueueClear,
+        "queueRestore" => FrameCmd::QueueRestore,
+        "mixNew" => FrameCmd::MixNew {
+            name: v.get("name").and_then(Value::as_str).and_then(mixes::clean_name).unwrap_or_default(),
+            from: match v.get("from").and_then(Value::as_str) {
+                Some("queue") => MixFrom::Queue,
+                Some("playing") => MixFrom::Playing,
+                _ => MixFrom::Nothing,
+            },
+        },
+        "mixOpen" => FrameCmd::MixOpen(num("id")),
+        "mixRename" => FrameCmd::MixRename { id: num("id")?, name: mixes::clean_name(v.get("name")?.as_str()?)? },
+        "mixDelete" => FrameCmd::MixDelete(num("id")?),
+        "mixPlay" => FrameCmd::MixPlay { id: num("id")?, song: num("song"), shuffle: v.get("shuffle").and_then(Value::as_bool).unwrap_or(false) },
+        "mixQueue" => FrameCmd::MixQueue(num("id")?),
+        "mixRemove" => FrameCmd::MixRemove { id: num("id")?, song: num("song")? },
+        "mixMove" => FrameCmd::MixMove { id: num("id")?, song: num("song")?, to: num("to")? as usize },
+        "mixAddPlaying" => FrameCmd::MixAddPlaying(num("id")?),
+        "mixAdding" => FrameCmd::MixAdding(num("id")),
+        "mixPick" => FrameCmd::MixPick(v.get("open")?.as_bool()?),
+        "mixFromPage" => FrameCmd::MixFromPage,
+        "mixReadStop" => FrameCmd::MixReadStop,
+        "mixExport" => FrameCmd::MixExport(num("id")?),
+        "mixImport" => FrameCmd::MixImport,
         "sleep" => FrameCmd::Sleep(if v.get("end").and_then(Value::as_bool) == Some(true) {
             SleepSet::EndOfSong
         } else {
@@ -537,6 +624,32 @@ mod tests {
         assert!(!blank_popup_ok("about:blank", "", &sc), "unknown opener");
         assert!(!blank_popup_ok("https://ads.example/", "https://secure.soundcloud.com/", &sc), "not empty");
         assert!(!blank_popup_ok("about:blank", "https://accounts.google.com/", &ServiceConfig::real(Svc::Ytm)), "only SoundCloud needs it");
+    }
+
+    #[test]
+    fn whole_pages_of_songs_are_parsed_and_bounded() {
+        let p = |body: &str| parse_page(body).map(|m| m.1);
+        assert_eq!(p(r#"{"svc":"ytm","type":"listPage","data":null}"#), Some(PageMsg::ListPage(None)));
+        assert_eq!(p(r#"{"svc":"ytm","type":"listPage","data":{"title":" Hits ","total":182}}"#), Some(PageMsg::ListPage(Some(("Hits".into(), Some(182))))));
+        assert_eq!(p(r#"{"svc":"ytm","type":"pageProgress","data":{"id":3,"count":40}}"#), Some(PageMsg::PageProgress { id: 3, count: 40 }));
+        let song = |i: usize| format!(r#"{{"link":"/track/song{i:05}?si=1","title":"T{i}","artist":"A","art":"https://i.example/a.jpg"}}"#);
+        let bad = r#"{"link":"https://evil.example/","title":"x"},{"link":"/track/song99999","title":""}"#;
+        let body = format!(r#"{{"svc":"spotify","type":"pageSongs","data":{{"id":3,"title":"Hits","total":250,"songs":[{bad},{}]}}}}"#, (0..250).map(song).collect::<Vec<_>>().join(","));
+        let Some(PageMsg::PageSongs { id: 3, songs }) = p(&body) else { panic!("not read") };
+        assert_eq!((songs.songs.len(), songs.songs[0].link.as_str(), songs.total, songs.cut), (mixes::MAX_SONGS, "/track/song00000", Some(250), false));
+    }
+
+    #[test]
+    fn mix_commands_are_parsed() {
+        let f = |b: &str| parse_frame(b);
+        assert_eq!(f(r#"{"cmd":"mixNew","name":"  A  b ","from":"queue"}"#), Some(FrameCmd::MixNew { name: "A b".into(), from: MixFrom::Queue }));
+        assert_eq!(f(r#"{"cmd":"mixNew"}"#), Some(FrameCmd::MixNew { name: String::new(), from: MixFrom::Nothing }));
+        assert_eq!(f(r#"{"cmd":"mixOpen","id":null}"#), Some(FrameCmd::MixOpen(None)));
+        assert_eq!(f(r#"{"cmd":"mixPlay","id":4,"shuffle":true}"#), Some(FrameCmd::MixPlay { id: 4, song: None, shuffle: true }));
+        assert_eq!(f(r#"{"cmd":"mixMove","id":4,"song":9,"to":2}"#), Some(FrameCmd::MixMove { id: 4, song: 9, to: 2 }));
+        assert_eq!(f(r#"{"cmd":"mixRename","id":4,"name":" "}"#), None);
+        assert_eq!(f(r#"{"cmd":"mixDelete"}"#), None);
+        assert_eq!(f(r#"{"cmd":"mixAdding"}"#), Some(FrameCmd::MixAdding(None)));
     }
 
     #[test]

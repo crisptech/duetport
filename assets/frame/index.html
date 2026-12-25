@@ -55,6 +55,13 @@
             </article></template>
           </div>
 
+          <section class="shelf" id="mixes-shelf" aria-labelledby="mixes-h">
+            <header><h2 id="mixes-h">Your mixes</h2><span class="btns"><button id="mix-import" class="ghost" type="button" title="Read a mix from a file">Import</button><button id="mix-new" class="ghost" type="button">New mix</button></span></header>
+            <p class="q-note mix-note" role="status" hidden></p>
+            <div class="chipgrid" id="mixes"></div>
+            <p class="empty" id="mixes-empty" hidden>A mix is a playlist of your own, with songs from every service. Make one here, or save your queue as a mix.</p>
+          </section>
+
           <section class="shelf" id="recent-shelf" aria-labelledby="recent-h">
             <header><h2 id="recent-h">Jump back in</h2></header>
             <div class="chipgrid" id="recent"></div>
@@ -87,6 +94,30 @@
           </section></template>
           <p class="note" id="history-off" hidden>Listening history is off, so nothing is recorded. Turn it on in Settings.</p>
         </div>
+
+        <section id="mix-view" class="mix-view" aria-label="Mix" hidden>
+          <header class="mix-head">
+            <span id="mix-cover" class="cover" aria-hidden="true"></span>
+            <div class="mix-txt">
+              <input id="mix-name" type="text" maxlength="80" spellcheck="false" autocomplete="off" aria-label="Name of this mix" title="Click to rename">
+              <p id="mix-sub"></p>
+              <div class="mix-acts">
+                <button id="mix-play" class="pill main" type="button"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>Play</button>
+                <button id="mix-shuffle" class="pill" type="button"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h3.5c2 0 3 1 4.5 3.5S15.5 17 17.5 17H20M4 17h3.5c1 0 1.8-.3 2.5-.9M14.5 7.9c.7-.6 1.5-.9 3-.9H20M17.5 4.5L20 7l-2.5 2.5M17.5 14.5L20 17l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Shuffle</button>
+                <button id="mix-queue" class="ghost" type="button" title="Put these songs at the end of the queue">Add to queue</button>
+                <button id="mix-adding" class="ghost" type="button" aria-pressed="false" title="Every + adds to this mix until you press Done">Add songs</button>
+                <span class="grow"></span>
+                <button id="mix-export" class="ghost" type="button" title="Save this mix to a file">Export</button>
+                <button id="mix-delete" class="ghost" type="button">Delete</button>
+              </div>
+            </div>
+            <button id="mix-back" class="round sm" type="button" title="Back to Home" aria-label="Back to Home"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+          </header>
+          <p class="q-note mix-note" role="status" hidden></p>
+          <ol id="mix-list" class="q-list mix-list" aria-label="Songs in this mix"></ol>
+          <p class="empty" id="mix-empty" hidden>No songs yet. Press Add songs, then every + adds to this mix: in search, in the player, and on the song rows inside each service.</p>
+          <p class="hint" id="mix-hint" hidden>Click a song to play the mix from there. Drag to reorder, or use Alt + arrow keys.</p>
+        </section>
 
         <div id="results" hidden>
           <div class="chips" role="radiogroup" aria-label="Show">
@@ -164,10 +195,12 @@
     <div class="mutes">
       <div class="dtools">
         <button id="q-add" class="round sm" type="button" disabled title="Add this song to the queue" aria-label="Add this song to the queue"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M4 6h11M4 11h11M4 16h7M17 13v7M13.5 16.5h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+        <button id="mix-btn" class="round sm" type="button" title="Add to a mix" aria-label="Add to a mix" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M4 7h10M4 12h7M4 17h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="16.5" cy="15.5" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="16.5" cy="15.5" r="1.1" fill="currentColor"/></svg></button>
         <button id="sleep-btn" class="round sm" type="button" title="Sleep timer" aria-label="Sleep timer" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M19.5 14.6A7.8 7.8 0 0 1 9.4 4.5a7.8 7.8 0 1 0 10.1 10.1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span id="sleep-left" class="tag" hidden></span></button>
         <button id="lyrics-btn" class="round sm" type="button" title="Lyrics" aria-label="Lyrics" aria-pressed="false"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><rect x="5" y="3.5" width="6" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2.5 11a5.5 5.5 0 0 0 11 0M8 16.5v4M15.5 5H21M15.5 9H21M16.5 13H21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
         <button id="queue-btn" class="round sm" type="button" title="Queue" aria-label="Queue" aria-pressed="false"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M4 6h13M4 11h13M4 16h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M14.5 14v6l5-3z" fill="currentColor"/></svg><span id="queue-count" class="tag" hidden></span></button>
       </div>
+      <div id="mode" class="mode" role="status" hidden><span class="disc" aria-hidden="true"></span><span class="mode-txt"><b id="mode-what"></b><small id="mode-sub"></small></span><button id="mode-end" class="pill main" type="button">Done</button></div>
       <button id="vol-btn" class="round sm vol-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="vol-center" title="Volume"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M4 9h4l5-4v14l-5-4H4z"/><path class="w1" d="M16 9a4 4 0 0 1 0 6" stroke="currentColor" stroke-width="1.6" fill="none"/><path class="w2" d="M18.5 6.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" stroke-width="1.6" fill="none"/><path class="cross" d="M16 9l5 6M21 9l-5 6" stroke="currentColor" stroke-width="1.8"/></svg></button>
       <div id="sleep-menu" class="sleep-menu" role="menu" aria-label="Sleep timer: pause playback" hidden>
         <span class="menu-h" aria-hidden="true">Pause<br>playback</span>
@@ -202,15 +235,26 @@
   <p id="lp-status" class="lp-status" aria-live="polite"></p>
   <div id="lp-list" class="lp-list" role="list"></div>
 </section>
+<section id="mix-pick" class="like-pick mix-pick" role="dialog" aria-labelledby="mp-title" hidden>
+  <header class="lp-head">
+    <div class="lp-txt"><h3 id="mp-title">Add to a mix</h3><p id="mp-for"></p></div>
+    <button id="mp-close" class="round" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+  </header>
+  <button id="mp-page" class="lp-row mp-page" type="button" hidden><span class="disc" aria-hidden="true"></span><span class="t"><b id="mp-page-t"></b><span id="mp-page-s"></span></span><span class="lp-state">Make a mix</span></button>
+  <form id="mp-form" class="lp-form"><input id="mp-name" type="text" maxlength="80" autocomplete="off" spellcheck="false" placeholder="Name of a new mix" aria-label="Name of a new mix"><button id="mp-new" type="submit" class="lp-go">Create</button></form>
+  <p id="mp-status" class="lp-status" role="status"></p>
+  <div id="mp-list" class="lp-list" role="list"></div>
+</section>
 <aside id="queue" class="queue" aria-labelledby="queue-h" hidden>
   <header class="q-head">
     <div class="q-title"><h2 id="queue-h">Queue</h2><span id="q-count"></span></div>
+    <button id="q-save" class="round sm" type="button" title="Save the queue as a mix" aria-label="Save the queue as a mix"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h10M4 12h7M4 17h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="16.5" cy="15.5" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="16.5" cy="15.5" r="1.1" fill="currentColor"/></svg></button>
     <button id="q-shuffle" class="round sm" type="button" title="Shuffle the queue" aria-label="Shuffle the queue"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h3.5c2 0 3 1 4.5 3.5S15.5 17 17.5 17H20M4 17h3.5c1 0 1.8-.3 2.5-.9M14.5 7.9c.7-.6 1.5-.9 3-.9H20M17.5 4.5L20 7l-2.5 2.5M17.5 14.5L20 17l-2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button id="q-clear" class="round sm" type="button" title="Clear the queue" aria-label="Clear the queue"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 7h14M9.5 7V5h5v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button id="q-close" class="round sm" type="button" title="Close the queue" aria-label="Close the queue"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
   </header>
   <section id="q-now" class="q-now" aria-label="Playing from the queue" hidden><p class="q-label">Playing from the queue</p><div id="q-now-row"></div></section>
-  <p id="q-note" class="q-note" role="status" hidden></p>
+  <p id="q-note" class="q-note" role="status" hidden><span id="q-note-t"></span><button id="q-undo" type="button" hidden>Put them back</button></p>
   <div class="q-scroll">
     <p class="q-label" id="q-next" hidden>Next up</p>
     <ol id="q-list" class="q-list" aria-label="Queued songs"></ol>

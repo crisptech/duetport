@@ -425,6 +425,56 @@
     }
     setPage('home');
   };
+  // A playlist page of `n` songs (seen 2026-12-23). YouTube Music: a header that says how many, 100
+  // rows at first and the rest when the end is scrolled into view, suggestions below; one song is
+  // filed as a podcast episode. Spotify: a list that says how long it is (counting its heading)
+  // and draws only the rows near the ones in view.
+  const renderList = (n) => {
+    const title = 'Fixture list ' + n;
+    const id = (k) => 'fxlist' + String(k).padStart(5, '0');
+    if (svc === 'ytm') {
+      const row = (k) => el('ytmusic-responsive-list-item-renderer', {}, null, [
+        art(k % 3 + 1),
+        el('div', { class: 'title' }, null, [el('a', { href: k === 2 ? 'podcast/' + id(k) : 'watch?v=' + id(k) + '&list=fx' }, 'List song ' + k)]),
+        el('div', { class: 'secondary-flex-columns' }, null, [el('yt-formatted-string', {}, 'Test tones'), el('yt-formatted-string', {}, k === 2 ? 'Dec 1, 2026' : 'Fixture album')]),
+        ytmLike('List song ' + k),
+      ]);
+      const shelf = el('ytmusic-playlist-shelf-renderer');
+      let done = 0;
+      const more = () => { for (const to = Math.min(n, done + 100); done < to;) shelf.appendChild(row(++done)); };
+      const old = el('ytmusic-playlist-shelf-renderer', { hidden: '' }, null, [row(900)]); // an earlier page's, undrawn
+      const other = el('ytmusic-shelf-renderer', {}, null, [row(901), row(902)]); // suggestions
+      results.replaceChildren(old, el('ytmusic-responsive-header-renderer', {}, null, [el('h1', {}, title), el('p', {}, n + ' songs')]), shelf, other);
+      more();
+      let due = 0;
+      const onScroll = () => {
+        if (!shelf.isConnected) { removeEventListener('scroll', onScroll, true); return; }
+        if (!due && done < n && other.getBoundingClientRect().top < innerHeight + 200) due = setTimeout(() => { due = 0; more(); }, 250);
+      };
+      addEventListener('scroll', onScroll, true);
+    } else {
+      const H = 40;
+      const row = (k) => {
+        const r = el('div', { role: 'row' }, null, [art(k % 3 + 1), el('a', { href: '/track/' + id(k) }, 'List song ' + k), el('a', { href: '/artist/fx' }, 'Test tones')]);
+        const at = el('div', { role: 'presentation', 'aria-rowindex': String(k + 1) }, null, [r]);
+        at.style.cssText = 'position:absolute;left:0;right:0;height:' + H + 'px;overflow:hidden;top:' + (k - 1) * H + 'px';
+        return at;
+      };
+      const body = el('div');
+      body.style.cssText = 'position:relative;height:' + n * H + 'px';
+      const grid = el('div', { role: 'grid', 'aria-rowcount': String(n + 1) }, null, [el('div', { role: 'row', 'aria-rowindex': '1' }, '# Title'), body]);
+      const box = el('div', {}, null, [el('div', { 'data-testid': 'entity-header' }, null, [el('h1', {}, title)]), grid]);
+      box.style.cssText = 'height:320px;overflow-y:auto';
+      const draw = () => {
+        const a = Math.max(1, Math.floor(box.scrollTop / H) - 4);
+        body.replaceChildren(...Array.from({ length: Math.min(n, a + 18) - a + 1 }, (_, j) => row(a + j)));
+      };
+      box.addEventListener('scroll', () => requestAnimationFrame(draw));
+      results.replaceChildren(box);
+      draw();
+    }
+  };
+  const showList = (n) => { history.pushState({}, '', svc === 'ytm' ? '/playlist?list=fxlist' + n : '/playlist/fxlist' + n); setPage('list'); renderList(n); };
   // Spotify's track page: the track and its own Play button in the action bar.
   // Since 2026-12-19 the site starts the track by itself (autoplay_ok=1 in the address, music
   // about a second later). Play pressed before that asks twice: the button then reads Pause while
@@ -484,6 +534,8 @@
       }, 300);
     });
     $('searchbox').appendChild(box);
+    // Back: the page of that address again, as the site does.
+    window.addEventListener('popstate', () => { if (location.pathname === '/') renderHome(); else if (location.pathname === '/watch') setPage('watch'); });
   } else {
     window.addEventListener('popstate', () => {
       const tr = /^\/track\/(\w+)$/.exec(location.pathname);
@@ -519,7 +571,13 @@
     results.replaceChildren(el('h2', {}, 'A ' + kind + ' page'));
   });
 
-  window.__fixture = Object.freeze({ ad, signOut, lyrics: lyricsState, leftOpen: (title) => leftOpen(title), state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches, skipped, presses, liked: Array.from(liked), dialogs }) });
+  // A song that is silent from its start: after ~30 s a hidden page's timers slow down.
+  const silent = (seconds) => {
+    audio.src = wav(seconds, 440, 0);
+    setMeta({ title: 'Silent ending', artist: 'Test tones', album: '', art: tracks[0].art, id: 'fixturesilent' });
+    audio.play();
+  };
+  window.__fixture = Object.freeze({ ad, signOut, silent, list: showList, lyrics: lyricsState, leftOpen: (title) => leftOpen(title), state: () => ({ i, inAd, paused: audio.paused, t: audio.currentTime, page, searches, skipped, presses, liked: Array.from(liked), dialogs }) });
   // A watch address plays that track at once, like the real site; the home address shows home.
   const watching = location.pathname === '/watch' && tracks.findIndex((x) => x.id === new URLSearchParams(location.search).get('v'));
   if (watching !== false && watching >= 0) { load(watching, true); setPage('watch'); } else {

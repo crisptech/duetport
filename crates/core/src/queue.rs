@@ -119,6 +119,8 @@ pub struct Queue {
     last: Option<Seen>,
     /// Services switched off (not saved here).
     off: PerSvc<bool>,
+    /// The waiting songs a mix took the place of, to put back (not saved).
+    replaced: Vec<Item>,
     /// The panel is open (not saved).
     pub open: bool,
     /// Changed since the last save.
@@ -127,6 +129,18 @@ pub struct Queue {
 
 /// A track as last seen owning the bar: service, title, artist, position, duration.
 type Seen = (Svc, String, String, Option<f64>, Option<f64>);
+
+/// Puts a list in a random order (`seed` from the clock; fixed in tests).
+pub fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut x = seed | 1;
+    for i in (1..items.len()).rev() {
+        // xorshift64
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        items.swap(i, (x % (i as u64 + 1)) as usize);
+    }
+}
 
 fn norm(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
@@ -232,6 +246,46 @@ impl Queue {
         Some(id)
     }
 
+    /// Adds as many of these as fit; returns how many. Says so when some did not.
+    pub fn add_many(&mut self, songs: Vec<NewItem>) -> usize {
+        let want = songs.len();
+        let n = songs.into_iter().map_while(|s| self.add(s)).count();
+        if n > 0 && n < want {
+            self.note = Some(format!("Added {n} of {want} songs: the queue is full ({MAX_ITEMS})."));
+        }
+        n
+    }
+
+    /// A mix was asked to play: its songs take the place of the waiting ones and the first starts.
+    pub fn replace(&mut self, songs: Vec<NewItem>, name: &str, player: &Player, now_ms: u64) -> Vec<Action> {
+        if songs.iter().all(|s| self.off[s.svc.idx()]) {
+            return Vec::new();
+        }
+        let old = std::mem::take(&mut self.items);
+        self.failed = 0;
+        self.stopped = false;
+        self.add_many(songs);
+        self.note = (!old.is_empty()).then(|| format!("\"{name}\" took the place of {} waiting song{}.", old.len(), if old.len() == 1 { "" } else { "s" }));
+        self.replaced = old;
+        self.start_next(player, now_ms)
+    }
+
+    /// Puts back the songs a mix took the place of. The song playing plays on.
+    pub fn restore(&mut self) -> Vec<Action> {
+        if self.replaced.is_empty() {
+            return Vec::new();
+        }
+        self.items = std::mem::take(&mut self.replaced);
+        self.note = None;
+        self.changed()
+    }
+
+    /// What a mix saved from the queue holds: the queue's song playing now, then the waiting ones.
+    pub fn songs(&self) -> Vec<NewItem> {
+        let all = self.now.iter().map(|n| &n.item).chain(&self.items);
+        all.map(|i| NewItem { svc: i.svc, link: i.link.clone(), title: i.title.clone(), artist: i.artist.clone(), art: i.art.clone() }).collect()
+    }
+
     pub fn remove(&mut self, id: u32) -> Vec<Action> {
         let before = self.items.len();
         self.items.retain(|i| i.id != id);
@@ -255,14 +309,7 @@ impl Queue {
         if self.items.len() < 2 {
             return Vec::new();
         }
-        let mut x = seed | 1;
-        for i in (1..self.items.len()).rev() {
-            // xorshift64
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            self.items.swap(i, (x % (i as u64 + 1)) as usize);
-        }
+        shuffle(&mut self.items, seed);
         self.changed()
     }
 
@@ -272,6 +319,7 @@ impl Queue {
             return Vec::new();
         }
         self.items.clear();
+        self.replaced.clear();
         self.stopped = false;
         self.failed = 0;
         self.note = None;
@@ -353,7 +401,10 @@ impl Queue {
                 n.phase = Phase::Playing;
                 n.playing_ms = now_ms;
                 self.failed = 0;
-                self.note = None;
+                // The word on what a mix replaced stays: it offers to put the songs back.
+                if self.replaced.is_empty() {
+                    self.note = None;
+                }
                 fx.push(Action::Changed);
             } else {
                 let waited = now_ms.saturating_sub(n.since_ms);
@@ -441,6 +492,7 @@ impl Queue {
                 v
             }),
             "note": self.note,
+            "undo": !self.replaced.is_empty(),
             "stopped": self.stopped,
             "max": MAX_ITEMS,
         })
@@ -513,6 +565,27 @@ mod tests {
         assert!(q.remove(12345).is_empty());
         q.clear();
         assert!(q.items().is_empty() && !q.wants_hold());
+    }
+
+    #[test]
+    fn a_mix_takes_the_place_of_the_waiting_songs_and_they_can_come_back() {
+        let mut q = three();
+        let p = Player::new(Svc::Ytm, true);
+        let mix = || vec![n(Svc::SoundCloud, "c1", "C1"), n(Svc::Ytm, "ytm0000009", "Y9")];
+        assert_eq!(opens(&q.replace(mix(), "Mix", &p, 0)), [(Svc::SoundCloud, "/artist/c1".into())]);
+        assert_eq!((titles(&q), q.songs().len()), (vec!["Y9"], 2), "the song starting counts as the queue's");
+        assert!(q.note().unwrap().contains("3 waiting songs") && q.to_json()["undo"] == true);
+        q.restore();
+        assert_eq!((titles(&q), q.note()), (vec!["S1", "Y1", "S2"], None));
+        assert!(q.restore().is_empty(), "once");
+        q.set_on(Svc::SoundCloud, false);
+        q.set_on(Svc::Ytm, false);
+        assert!(q.replace(mix(), "Mix", &p, 0).is_empty(), "nothing in it can play");
+        assert_eq!(titles(&q).len(), 3, "so the queue is left alone");
+        let mut q = Queue::default();
+        q.add(n(Svc::Ytm, "vid0000000", "T"));
+        assert_eq!(q.add_many((0..MAX_ITEMS).map(|i| n(Svc::Ytm, &format!("vid{i:07}"), "T")).collect()), MAX_ITEMS - 1);
+        assert!(q.note().unwrap().starts_with("Added 199 of 200"));
     }
 
     #[test]
