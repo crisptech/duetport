@@ -531,25 +531,31 @@
   let backing = null;
   // Runs fn in a task of its own, at once also in a hidden page (whose timers may wait 1 s).
   const soon = (fn) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); fn(); }; c.port2.postMessage(0); };
+  // Starts a track by its own link; while the page steps back from a lookup, right after that.
+  const startTrack = (link) => {
+    if (backing) { backing.play = link; return; }
+    try { SVC.play(link); } catch (_) { /* page changed */ }
+  };
   const likeEnd = () => {
-    if (early && early.mode === 'like') early = null;
-    if (backing && backing.next && backing.next.mode === 'like') backing.next = null;
+    if (early && early.mode !== 'search') early = null;
+    if (backing && backing.next && backing.next.mode !== 'search') backing.next = null;
     const from = likeFrom;
     likeFrom = null;
-    if (srch && srch.mode === 'like') { srch = null; stopWatching(); }
+    if (srch && srch.mode !== 'search') { srch = null; stopWatching(); }
     try { if (SVC.likeEnd) SVC.likeEnd(); } catch (_) { /* page changed */ }
     if (!from || backing) return;
     // One step back per search it made (the user may have changed the words), at most 3.
     let tries = 0;
-    const me = backing = { from, next: null };
+    const me = backing = { from, next: null, play: null };
     const step = () => {
       const next = me.next;
       if (next || location.href === from || tries++ >= 3) {
         backing = null;
         if (next) {
-          if (next.mode === 'like') likeFrom = from; // it still ends where the user was
+          if (next.mode !== 'search') likeFrom = from; // it still ends where the user was
           searchStart(next.a, next.mode);
         }
+        if (me.play) startTrack(me.play);
         return;
       }
       let landed = false;
@@ -665,14 +671,17 @@
     if (s === srch.sentLike && (!done || srch.settled)) return;
     srch.sentLike = s;
     likeFound = { id: srch.id, items: songs };
-    post('likeResults', { id: srch.id, done, items: songs.map((it, idx) => ({ title: it.title, subtitle: it.subtitle || '', art: it.art || null, explicit: !!it.explicit, liked: !!likeOf(it).liked, idx })) });
+    post('likeResults', { id: srch.id, done, items: songs.map((it, idx) => ({ title: it.title, subtitle: (it.paid ? 'SoundCloud Go+ only \u00b7 ' : '') + (it.subtitle || ''), art: it.art || null, explicit: !!it.explicit, liked: !!likeOf(it).liked, idx })) });
     if (done) srch.settled = true;
   };
+  // A lookup (mode 'look', for a song another service cannot play) sends the same as a search,
+  // under its own name, and the page steps back afterwards as it does for a like search.
+  const answerOf = (mode) => (mode === 'like' ? 'likeResults' : mode === 'look' ? 'lookResults' : 'results');
   const send = (items, done) => {
     if (srch.mode === 'like') { sendMatches(items, done); return; }
-    found = { id: srch.id, items };
+    if (srch.mode === 'search') found = { id: srch.id, items };
     // link: the item's own address; the host keeps it only for songs (for the queue).
-    post('results', { id: srch.id, done, items: items.map((it, idx) => ({ kind: it.kind, title: it.title, subtitle: it.subtitle || '', art: it.art || null, explicit: !!it.explicit, link: it.href || null, idx })) });
+    post(answerOf(srch.mode), { id: srch.id, done, items: items.map((it, idx) => ({ kind: it.kind, title: it.title, subtitle: it.subtitle || '', art: it.art || null, explicit: !!it.explicit, link: it.href || null, paid: !!it.paid, idx })) });
     if (done) srch.settled = true;
   };
   // Reads the page; sends a changed list right away and the settled one after SETTLE_MS quiet.
@@ -714,15 +723,19 @@
     early = null;
     if (backing) { backing.next = { a, mode }; return; }
     if (document.readyState === 'loading') { searchLater(a, mode, left); return; }
-    if (mode === 'like' && likeFrom === null) likeFrom = location.href;
+    mode = mode || 'search';
     stopWatching();
     let before = '';
     try { before = sig(SVC.collect(null)); } catch (_) { before = ''; }
-    srch = { id: a.id, q: a.q, mode: mode || 'search', before, last: null, changed: 0, at: Date.now(), seen: 0, settled: false };
-    try { SVC.search(a.q); } catch (_) {
+    srch = { id: a.id, q: a.q, mode, before, last: null, changed: 0, at: Date.now(), seen: 0, settled: false };
+    // Where the page goes back to: nowhere after the user's own search, nor to a page that would
+    // start a song by itself.
+    const from = SVC.selfStarts && SVC.selfStarts() ? '' : location.href;
+    try { SVC.search(a.q, mode); } catch (_) {
       if (left > 0) { srch = null; searchLater(a, mode, left - 1); return; }
-      post(mode === 'like' ? 'likeResults' : 'results', { id: a.id, error: 'This page cannot search right now' }); srch = null; return;
+      post(answerOf(mode), { id: a.id, error: 'This page cannot search right now' }); srch = null; return;
     }
+    if (mode === 'search') likeFrom = null; else if (likeFrom === null) likeFrom = from;
     // Coalesce bursts of DOM changes: at most one read per 60 ms; the host's poll catches the rest.
     watcher = new MutationObserver(() => {
       if (!srch) return;
@@ -1082,6 +1095,8 @@
   const playing = () => !!(main && !main.paused && !main.ended);
   SVC.playing = playing;
   SVC.media = () => main;
+  // The page offers no Play for this song (a paid account's only).
+  SVC.cannotPlay = (link) => post('cannotPlay', { link });
   SVC.touchedAt = () => lastInput;
   const cmd = (name, arg) => {
     if (SVC.dropPlay && /^(pause|toggle|next|previous|pick|openPick)$/.test(name)) SVC.dropPlay();
@@ -1098,9 +1113,10 @@
       case 'openPick': openPick(arg); break;
       case 'like': likePlaying(); break;
       case 'likeSearch': searchStart(arg, 'like'); break;
+      case 'lookSearch': searchStart(arg, 'look'); break;
       case 'likePick': likePick(arg); break;
       case 'likePoll': likePoll(); break;
-      case 'likeEnd': likeEnd(); break;
+      case 'likeEnd': case 'lookEnd': likeEnd(); break;
       case 'volume': if (arg) setLevel(arg.v); break;
       case 'lyrics': setLyrics(!!(arg && arg.on)); break;
       case 'lyricsPoll': lyPoll(); break;
@@ -1116,7 +1132,7 @@
       case 'skipPoint': pointAtSkip(!(arg && arg.focus === false)); break;
       case 'skipSlot': skipSlot(arg); break;
       // Play a track again from its own link (Jump back in).
-      case 'open': if (arg && typeof arg.link === 'string' && SVC.play) { try { SVC.play(arg.link); } catch (_) { /* page changed */ } } break;
+      case 'open': if (arg && typeof arg.link === 'string' && SVC.play) startTrack(arg.link); break;
       case 'resend':
         lastMeta = ''; lastActions = ''; lastAd = null; lastSkip = null; lastSpot = null; lastSigned = undefined; lastPicks = ''; lastLiked = undefined;
         sendMeta(); sendActions(); sendPlayback(true); checkAd(); checkAccount(); checkLiked(); applyTheme();

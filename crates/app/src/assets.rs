@@ -135,7 +135,7 @@ mod tests {
         for svc in [YTM_JS, SPOTIFY_JS] {
             // Each service file is one expression that returns its object.
             assert!(svc.trim_end().ends_with("})()"), "service file must end with its IIFE call");
-            for f in ["adHint()", "signedIn()", "search(q)", "collect(q)", "open(it)"] {
+            for f in ["adHint()", "signedIn()", "search(q", "collect(q)", "open(it)"] {
                 assert!(svc.contains(f), "service file lacks {f}");
             }
         }

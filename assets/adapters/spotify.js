@@ -259,7 +259,11 @@
       return null;
     },
     // The web player follows history changes, so this is a same-page move (seen 2026-12-16).
-    search(q) {
+    // Opening a track page starts its song (also on the way back to it).
+    selfStarts() { return location.pathname.startsWith('/track/'); },
+    search(q, mode) {
+      // A song just started from here still has to step back from its page: asked again shortly.
+      if (mode !== 'search' && away) throw new Error('busy');
       const path = '/search/' + encodeURIComponent(q);
       if (location.pathname !== path) go(path);
     },

@@ -60,9 +60,13 @@ pub enum PageMsg {
     Results { id: u32, outcome: Result<Vec<Hit>, String>, done: bool },
     /// The user pressed the search shortcut (Ctrl+K) inside the page.
     SearchKey,
+    /// The page offers no Play for this song (paid accounts only).
+    CannotPlay(String),
     /// Whether the playing song is in the user's liked songs on this site (`None`: the page
     /// shows no like button for it, e.g. signed out).
     Liked(Option<bool>),
+    /// What a page lists for a song another service cannot play (`elsewhere`).
+    LookResults { id: u32, hits: Vec<Hit>, done: bool },
     /// The songs this page lists for like search `id` (see `likes`).
     LikeMatches { id: u32, outcome: Result<Vec<Match>, String>, done: bool },
     /// Whether pressing the like button of match `idx` of like search `id` took.
@@ -244,6 +248,7 @@ fn parse_items(svc: Svc, items: &Value, max: usize) -> Option<Vec<Hit>> {
                     art: it["art"].as_str().and_then(image_url),
                     explicit: it["explicit"].as_bool().unwrap_or(false),
                     link: it["link"].as_str().and_then(|l| song_link(svc, l)),
+                    paid: it["paid"].as_bool().unwrap_or(false),
                     idx,
                 })
             })
@@ -335,7 +340,12 @@ pub fn parse_page(body: &str) -> Option<(Svc, PageMsg)> {
         "account" => PageMsg::SignedIn(data["signedIn"].as_bool()),
         "theme" => PageMsg::Theme(data["applied"].as_bool()?),
         "results" => parse_results(svc, &data)?,
+        "lookResults" => match parse_results(svc, &data)? {
+            PageMsg::Results { id, outcome, done } => PageMsg::LookResults { id, hits: outcome.unwrap_or_default(), done },
+            m => m,
+        },
         "key" if data["name"] == "search" => PageMsg::SearchKey,
+        "cannotPlay" => PageMsg::CannotPlay(song_link(svc, data["link"].as_str()?)?),
         "liked" => PageMsg::Liked(data["liked"].as_bool()),
         "likeResults" => parse_like_matches(&data)?,
         "ended" => PageMsg::Ended { held: data["held"].as_bool()?, left: num(&data["left"]), forced: data["forced"].as_bool().unwrap_or(false) },
@@ -455,6 +465,17 @@ pub enum FrameCmd {
     QueueClear,
     /// Put back the songs a mix took the place of.
     QueueRestore,
+    /// Open "Play on..." for this song.
+    PlayOn(SongRef),
+    /// Look for the open list's song in this service.
+    PlayOnIn(Svc),
+    /// Play match `n` of the open list.
+    PlayOnPick(usize),
+    /// Open the look-alikes the dock's note offers.
+    PlayOnShow,
+    PlayOnClose,
+    /// Not the match that plays now: go on with the next song.
+    PlayOnUndo,
     /// Make a mix and open it.
     MixNew { name: String, from: MixFrom },
     /// Show this mix as a list, or none.
@@ -488,6 +509,17 @@ pub enum FrameCmd {
 }
 
 /// Where a new mix gets its songs.
+/// A song on show in the window, named by what the window knows about it (never by its link,
+/// except in the history, whose entries have no other name).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SongRef {
+    Playing,
+    Hit { svc: Svc, id: u32, idx: u32 },
+    Queue(u32),
+    Mix { id: u32, song: u32 },
+    Recent { svc: Svc, link: String },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MixFrom {
     Nothing,
@@ -572,6 +604,22 @@ pub fn parse_frame(body: &str) -> Option<FrameCmd> {
         "queueShuffle" => FrameCmd::QueueShuffle,
         "queueClear" => FrameCmd::QueueClear,
         "queueRestore" => FrameCmd::QueueRestore,
+        "playOn" => FrameCmd::PlayOn(match v.get("from")?.as_str()? {
+            "playing" => SongRef::Playing,
+            "search" => SongRef::Hit { svc: svc()?, id: num("id")?, idx: num("idx")? },
+            "queue" => SongRef::Queue(num("id")?),
+            "mix" => SongRef::Mix { id: num("id")?, song: num("song")? },
+            "recent" => {
+                let svc = svc()?;
+                SongRef::Recent { svc, link: track_link(svc, v.get("link")?.as_str()?)? }
+            }
+            _ => return None,
+        }),
+        "playOnIn" => FrameCmd::PlayOnIn(svc()?),
+        "playOnPick" => FrameCmd::PlayOnPick(num("n")? as usize),
+        "playOnShow" => FrameCmd::PlayOnShow,
+        "playOnClose" => FrameCmd::PlayOnClose,
+        "playOnUndo" => FrameCmd::PlayOnUndo,
         "mixNew" => FrameCmd::MixNew {
             name: v.get("name").and_then(Value::as_str).and_then(mixes::clean_name).unwrap_or_default(),
             from: match v.get("from").and_then(Value::as_str) {
@@ -643,6 +691,11 @@ mod tests {
     fn mix_commands_are_parsed() {
         let f = |b: &str| parse_frame(b);
         assert_eq!(f(r#"{"cmd":"mixNew","name":"  A  b ","from":"queue"}"#), Some(FrameCmd::MixNew { name: "A b".into(), from: MixFrom::Queue }));
+        assert_eq!(f(r#"{"cmd":"playOn","from":"search","svc":"ytm","id":3,"idx":1}"#), Some(FrameCmd::PlayOn(SongRef::Hit { svc: Svc::Ytm, id: 3, idx: 1 })));
+        assert_eq!(f(r#"{"cmd":"playOn","from":"recent","svc":"ytm","link":"https://evil.example/"}"#), None, "only a song's own link");
+        assert_eq!(f(r#"{"cmd":"playOn","from":"elsewhere"}"#), None);
+        assert_eq!(f(r#"{"cmd":"playOnIn","svc":"spotify"}"#), Some(FrameCmd::PlayOnIn(Svc::Spotify)));
+        assert_eq!(f(r#"{"cmd":"playOnPick","n":2}"#), Some(FrameCmd::PlayOnPick(2)));
         assert_eq!(f(r#"{"cmd":"mixNew"}"#), Some(FrameCmd::MixNew { name: String::new(), from: MixFrom::Nothing }));
         assert_eq!(f(r#"{"cmd":"mixOpen","id":null}"#), Some(FrameCmd::MixOpen(None)));
         assert_eq!(f(r#"{"cmd":"mixPlay","id":4,"shuffle":true}"#), Some(FrameCmd::MixPlay { id: 4, song: None, shuffle: true }));
@@ -794,7 +847,7 @@ mod tests {
         let PageMsg::Results { id, outcome: Ok(h), done: true } = m else { panic!("{m:?}") };
         assert_eq!(id, 4);
         assert_eq!(h.len(), 3, "untitled, idx-less and out-of-range items are dropped");
-        assert_eq!(h[0], Hit { kind: Kind::Song, title: "Hope".into(), subtitle: "XXXTENTACION".into(), art: Some("https://i.scdn.co/image/x".into()), explicit: true, link: None, idx: 0 });
+        assert_eq!(h[0], Hit { kind: Kind::Song, title: "Hope".into(), subtitle: "XXXTENTACION".into(), art: Some("https://i.scdn.co/image/x".into()), explicit: true, link: None, paid: false, idx: 0 });
         assert!(!h[1].explicit, "explicit defaults to false");
         assert_eq!((h[1].kind, h[1].art.as_deref()), (Kind::Album, None), "script URL refused as artwork");
         assert_eq!(h[2].kind, Kind::Other);

@@ -158,7 +158,16 @@
     if (np) bar.dataset.svc = np.svc; else delete bar.dataset.svc;
     if (np) {
       $('title').textContent = np.title || (np.inAd ? 'Advertisement' : label[np.svc]);
-      $('sub').textContent = [np.artist, 'on ' + np.label].filter(Boolean).join(' · ');
+      // "on Spotify" opens the list to play this song on another service.
+      const can = !np.inAd && !!np.title && S.elsewhere.on.some((k) => k !== np.svc);
+      $('sub-t').textContent = [np.artist, can ? '' : 'on ' + np.label].filter(Boolean).join(' · ') + (can && np.artist ? ' · ' : '');
+      $('play-on').hidden = !can;
+      if ($('play-on').dataset.on !== np.svc) {
+        $('play-on').dataset.on = np.svc;
+        $('play-on').replaceChildren(make('span', '', 'on ' + np.label), icon(SWAP, 14));
+      }
+      $('play-on').title = 'Play this song on another service';
+      $('play-on').setAttribute('aria-label', 'Playing on ' + np.label + '. Play this song on another service');
       setImg($('art'), np.artwork);
       setImg($('dock-bg'), np.artwork);
       $('ad-badge').hidden = !np.inAd;
@@ -174,7 +183,8 @@
     } else {
       $('title').textContent = 'Nothing playing';
       const sh = S[S.shown];
-      $('sub').textContent = sh && sh.failed ? "Couldn't load " + label[S.shown] : sh && sh.loaded ? 'Play something in ' + (S.services.length > 1 ? 'any service' : label[S.shown]) : 'Loading ' + label[S.shown];
+      $('play-on').hidden = true;
+      $('sub-t').textContent = sh && sh.failed ? "Couldn't load " + label[S.shown] : sh && sh.loaded ? 'Play something in ' + (S.services.length > 1 ? 'any service' : label[S.shown]) : 'Loading ' + label[S.shown];
       setImg($('art'), null);
       setImg($('dock-bg'), null);
       $('ad-badge').hidden = true;
@@ -194,6 +204,7 @@
     qa.setAttribute('aria-label', qa.disabled ? 'Add the song playing to ' + target() : qa.title);
     renderAdding();
     renderMixPick();
+    renderElsePick();
     posAt = performance.now();
     tick();
     lyFollow();
@@ -203,7 +214,7 @@
     $('settings-btn').classList.toggle('active', !!S.settingsOpen);
     setHomeOpen(!!S.homeOpen && !S.settingsOpen);
     // Behind the like list there is nothing to load: the page only stepped aside.
-    $('placeholder').hidden = !!panel || !!(S.likes && S.likes.finder) || !!(S.mixes && S.mixes.pick) || !!(S.queue && !S.queue.beside && (S.queue.open || (S.lyrics && S.lyrics.open)));
+    $('placeholder').hidden = !!panel || !!(S.likes && S.likes.finder) || !!(S.mixes && S.mixes.pick) || !!(S.elsewhere && S.elsewhere.list) || !!(S.queue && !S.queue.beside && (S.queue.open || (S.lyrics && S.lyrics.open)));
     // The shown service's page could not load: the app hides it and this says so.
     const failed = !!(S[S.shown] && S[S.shown].failed);
     $('placeholder').classList.toggle('failed', failed);
@@ -427,7 +438,11 @@
     b.title = 'Play "' + r.title + '" in ' + label[r.svc];
     b.setAttribute('aria-label', b.title);
     b.addEventListener('click', () => post({ cmd: 'replay', svc: r.svc, link: r.link }));
-    return b;
+    const sw = swap('round sm swap', r.title, r.svc, { from: 'recent', svc: r.svc, link: r.link });
+    if (!sw) return b;
+    const box = make('div', 'chipbox');
+    box.append(b, sw);
+    return box;
   }
 
   function tile(svc, p) {
@@ -588,6 +603,7 @@
     // Some services repeat the kind as the subtitle ("Artist"); say it once.
     const sub = (h.subtitle || '').split(' · ').filter((p) => p && p.toLowerCase() !== (h.label || '').toLowerCase());
     const s = make('span', 's');
+    if (h.paid) sub.unshift('SoundCloud Go+ only');
     if (h.explicit) { const e = make('span', 'e', 'E'); e.title = 'Explicit'; s.appendChild(e); }
     s.appendChild(document.createTextNode([h.label].concat(sub).filter(Boolean).join(' · ')));
     txt.append(make('span', 't', h.title), s);
@@ -598,6 +614,9 @@
     b.addEventListener('click', () => post({ cmd: 'pick', svc, id, idx: h.idx }));
     const li = make('li');
     li.appendChild(b);
+    // Another service may have it, above all when this one wants a paid account for it.
+    const sw = (h.kind === 'song' || h.kind === 'video') && swap('add swap' + (h.paid ? ' paid' : ''), h.title, svc, { from: 'search', svc, id, idx: h.idx });
+    if (sw) { li.classList.add('can-add'); li.appendChild(sw); }
     if (h.kind === 'song' || h.kind === 'video') { li.classList.add('can-add'); li.appendChild(rowHeart(svc, h.title, artistIn(h.subtitle))); }
     if (h.canQueue) {
       // Add to the queue: the + beside it, or Shift+Enter on the result.
@@ -663,6 +682,75 @@
     b.addEventListener('click', () => post(cmd));
     return b;
   }
+  // ---- play it elsewhere -------------------------------------------------------------------
+  const SWAP = 'M4 8.5h14M14.5 5L18 8.5 14.5 12M20 15.5H6M9.5 12L6 15.5 9.5 19';
+  // The button on a song's row; none when no other service is on.
+  function swap(cls, title, svc, ref) {
+    if (!S || !S.elsewhere.on.some((k) => k !== svc)) return null;
+    return act(cls, 'Play "' + title + '" on another service', icon(SWAP, 16), Object.assign({ cmd: 'playOn' }, ref));
+  }
+  let elseFrom = null;
+  let elseBy = null; // what had the keyboard when the list opened
+  let elseKey = '';
+  let onKey = null;
+  function renderElsePick() {
+    const l = S.elsewhere && S.elsewhere.list;
+    const box = $('else-pick');
+    if (!l) {
+      if (!box.hidden) { box.hidden = true; elseKey = ''; if (elseBy && elseBy.isConnected) elseBy.focus(); elseBy = null; }
+      return;
+    }
+    const fresh = box.hidden;
+    if (fresh) { elseBy = elseFrom || document.activeElement; elseFrom = null; }
+    box.hidden = false;
+    $('ep-title').textContent = l.why ? 'Pick a match' : 'Play on another service';
+    $('ep-for').textContent = [l.title, l.artist].filter(Boolean).join(' \u00b7 ');
+    $('ep-status').textContent = l.looking ? 'Looking on ' + label[l.looking] : l.none ? 'No song like this found there.' : l.matches.length ? (l.why ? l.why[0].toUpperCase() + l.why.slice(1) + '. ' : '') + 'These look like it. Pick the one to play.' : '';
+    const key = JSON.stringify([l.on, l.looking, l.matches, l.title]);
+    if (key !== elseKey) {
+      elseKey = key;
+      $('ep-on').replaceChildren(...l.on.map((k) => {
+        const b = make('button', 'pill');
+        b.type = 'button';
+        b.dataset.svc = k;
+        b.append(make('span', 'disc'), document.createTextNode(label[k]));
+        b.disabled = l.looking === k;
+        b.title = 'Look for this song on ' + label[k];
+        b.addEventListener('click', () => post({ cmd: 'playOnIn', svc: k }));
+        return b;
+      }));
+      $('ep-list').replaceChildren(...l.matches.map((m, n) => {
+        const r = make('button', 'lp-row');
+        r.type = 'button';
+        r.dataset.svc = m.svc;
+        const t = make('span', 't');
+        t.append(make('b', '', m.title), make('span', '', [m.artist, label[m.svc]].filter(Boolean).join(' \u00b7 ')));
+        r.append(pic(m.svc, m.art), t, make('span', 'lp-state', 'Play'));
+        r.title = 'Play "' + m.title + '" on ' + label[m.svc];
+        r.addEventListener('click', () => post({ cmd: 'playOnPick', n }));
+        return r;
+      }));
+      if (fresh || !box.contains(document.activeElement)) (box.querySelector('.ep-on button:not(:disabled), .lp-row') || $('ep-close')).focus();
+      if (!fresh && l.matches.length) $('ep-list').firstElementChild.focus();
+    }
+    // Over what opened it; asked for from a row, over the dock's tools.
+    placeLikePick(box, elseBy && elseBy.closest('#bar') ? elseBy : $('vol-btn'));
+  }
+  function elseKeys(e) {
+    if (e.key === 'Escape') { e.preventDefault(); post({ cmd: 'playOnClose' }); return true; }
+    const all = Array.from($('else-pick').querySelectorAll('button')).filter((x) => !x.disabled && x.offsetParent);
+    const i = all.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const rows = all.filter((x) => x.id !== 'ep-close');
+      const at = rows.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
+      if (rows.length) rows[Math.max(0, Math.min(rows.length - 1, at))].focus();
+      return true;
+    }
+    if (e.key === 'Tab' && all.length && (i < 0 || i === (e.shiftKey ? 0 : all.length - 1))) { e.preventDefault(); all[e.shiftKey ? all.length - 1 : 0].focus(); return true; }
+    return false;
+  }
+
   function mixCard(m) {
     const box = make('div', 'mixcard');
     box.dataset.mix = m.id;
@@ -705,7 +793,10 @@
       mixFocus = it.id;
       post({ cmd: 'mixMove', id, song: it.id, to });
     });
-    li.append(main, rowHeart(it.svc, it.title, it.artist), act('round sm q-x', 'Remove "' + it.title + '" from this mix', xIcon(), { cmd: 'mixRemove', id, song: it.id }));
+    const sw = swap('round sm q-x', it.title, it.svc, { from: 'mix', id, song: it.id });
+    li.append(main, rowHeart(it.svc, it.title, it.artist));
+    if (sw) li.append(sw);
+    li.append(act('round sm q-x', 'Remove "' + it.title + '" from this mix', xIcon(), { cmd: 'mixRemove', id, song: it.id }));
     wireDrag(li, it.id, (from) => post({ cmd: 'mixMove', id, song: from, to: i }));
     return li;
   }
@@ -757,8 +848,21 @@
     b.textContent = here ? 'Done adding' : 'Add songs';
     const r = S.mixes && S.mixes.reading;
     const mode = $('mode');
-    mode.hidden = !a && !r;
-    document.querySelector('.dtools').classList.toggle('busy', !!a || !!r);
+    // A song that plays from another service, or could: the same place says so for a while.
+    const e = !r && !a && S.elsewhere && (S.elsewhere.note || (S.elsewhere.looking && { text: 'Looking for "' + S.elsewhere.looking + '" on another service', act: '' }));
+    mode.classList.toggle('note', !!e);
+    mode.hidden = !a && !r && !e;
+    document.querySelector('.dtools').classList.toggle('busy', !!a || !!r || !!e);
+    $('mode-end').hidden = !!e && !e.act;
+    if (e) {
+      delete mode.dataset.svc;
+      $('mode-what').textContent = '';
+      $('mode-sub').textContent = mode.title = e.text;
+      $('mode-end').textContent = e.act === 'undo' ? 'Undo' : 'Pick a match';
+      $('mode-end').title = e.act === 'undo' ? 'Not this one: go on with the next song' : 'See the songs that look like it';
+      return;
+    }
+    $('mode-end').title = '';
     if (r) mode.dataset.svc = r.svc; else delete mode.dataset.svc;
     $('mode-what').textContent = r ? r.title || 'This page' : a ? a.name : '';
     $('mode-sub').textContent = r ? (r.total ? r.count + ' of ' + Math.min(r.total, 200) + ' songs' : plural(r.count, 'song', 'songs')) : a ? 'Every + adds here' + (a.n ? ' \u00b7 ' + a.n + ' added' : '') : '';
@@ -865,7 +969,11 @@
       if (e.key === 'Enter') { e.preventDefault(); name.blur(); }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); name.value = M.open.name; name.blur(); }
     });
-    $('mode-end').addEventListener('click', () => post(S.mixes.reading ? { cmd: 'mixReadStop' } : { cmd: 'mixAdding', id: null }));
+    $('mode-end').addEventListener('click', () => {
+      elseFrom = $('mode-end');
+      const n = S.elsewhere.note;
+      post(S.mixes.reading ? { cmd: 'mixReadStop' } : S.mixes.adding ? { cmd: 'mixAdding', id: null } : { cmd: n && n.act === 'undo' ? 'playOnUndo' : 'playOnShow' });
+    });
     $('mix-btn').addEventListener('click', () => post({ cmd: 'mixPick', open: !(S && S.mixes && S.mixes.pick) }));
     $('mp-close').addEventListener('click', () => post({ cmd: 'mixPick', open: false }));
     $('mp-page').addEventListener('click', () => { clearBox(); post({ cmd: 'mixFromPage' }); });
@@ -921,6 +1029,8 @@
       qFocus = it.id;
       post({ cmd: 'queueMove', id: it.id, to });
     });
+    const sw = swap('round sm q-x', it.title, it.svc, { from: 'queue', id: it.id });
+    if (sw) li.appendChild(sw);
     const x = make('button', 'round sm q-x');
     x.type = 'button';
     x.title = 'Remove "' + it.title + '" from the queue';
@@ -960,7 +1070,7 @@
     tag.hidden = !n;
     tag.textContent = n > 99 ? '99+' : String(n);
     // In a narrow window the panel covers the page; the scrim behind it closes it.
-    if (!(S.likes && S.likes.finder)) $('scrim').hidden = !((open || lyricsOpen) && !Q.beside) && !(S.mixes && S.mixes.pick);
+    if (!(S.likes && S.likes.finder)) $('scrim').hidden = !((open || lyricsOpen) && !Q.beside) && !(S.mixes && S.mixes.pick) && !(S.elsewhere && S.elsewhere.list);
     if (!open) return;
     $('q-count').textContent = n ? plural(n, 'song', 'songs') : '';
     $('q-shuffle').disabled = n < 2;
@@ -1459,11 +1569,14 @@
   Services.wireHearts($('hearts'), post);
   $('lp-close').addEventListener('click', closeLikePick);
   $('scrim').addEventListener('pointerdown', () => {
-    if (S && S.mixes && S.mixes.pick) post({ cmd: 'mixPick', open: false });
+    if (S && S.elsewhere && S.elsewhere.list) post({ cmd: 'playOnClose' });
+    else if (S && S.mixes && S.mixes.pick) post({ cmd: 'mixPick', open: false });
     else if (S && S.likes && S.likes.finder) closeLikePick(); else post({ cmd: S && S.lyrics && S.lyrics.open ? 'lyricsPanel' : 'queuePanel', open: false });
   });
   wireLyrics();
   wireMixes();
+  $('play-on').addEventListener('click', () => { elseFrom = $('play-on'); post({ cmd: 'playOn', from: 'playing' }); });
+  $('ep-close').addEventListener('click', () => post({ cmd: 'playOnClose' }));
   $('queue-btn').addEventListener('click', () => post({ cmd: 'queuePanel', open: !(S && S.queue && S.queue.open) }));
   $('q-close').addEventListener('click', () => post({ cmd: 'queuePanel', open: false }));
   $('q-shuffle').addEventListener('click', () => post({ cmd: 'queueShuffle' }));
@@ -1499,10 +1612,11 @@
     const f = S && S.likes && S.likes.finder;
     if (b && f && b.dataset.svc !== f.svc) post({ cmd: 'likeSong', svc: b.dataset.svc, from: f.from, title: f.title, artist: f.artist });
   });
-  window.addEventListener('resize', () => { if (!$('like-pick').hidden) placeLikePick(); if (!$('mix-pick').hidden) renderMixPick(); });
+  window.addEventListener('resize', () => { if (!$('like-pick').hidden) placeLikePick(); if (!$('mix-pick').hidden) renderMixPick(); if (!$('else-pick').hidden) renderElsePick(); });
   document.addEventListener('keydown', (e) => {
     if (!$('like-pick').hidden && likePickKeys(e)) return;
     if (!$('mix-pick').hidden && pickKeys(e)) return;
+    if (!$('else-pick').hidden && elseKeys(e)) return;
     // Escape inside the side panel closes it.
     if (e.key === 'Escape' && S && S.lyrics && S.lyrics.open && $('lyrics').contains(document.activeElement)) {
       e.preventDefault();
@@ -1536,7 +1650,15 @@
   new ResizeObserver(() => { cancelAnimationFrame(refit); refit = requestAnimationFrame(() => { renderHome(); renderMixes(); }); }).observe($('home-body'));
 
   window.dp = Object.freeze({
-    update(state) { S = state; render(); },
+    update(state) {
+      // Which services there are decides which rows offer another one.
+      const on = state.elsewhere.on.join();
+      const drawn = onKey === on;
+      S = state; onKey = on;
+      if (!drawn) { qKey = ''; mixKey = ''; }
+      render();
+      if (!drawn) { if (H) renderHome(); if (M) renderMixes(); if (R) renderSearch(); }
+    },
     search(r) { R = r; renderSearch(); },
     home(h) { H = h; renderHome(); },
     mixes(m) { M = m; renderMixes(); if (S) renderMixPick(); },

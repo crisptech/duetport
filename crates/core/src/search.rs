@@ -112,6 +112,8 @@ pub struct Hit {
     pub explicit: bool,
     /// A song's own link (`watch?v=..`, `/track/..`), for the queue; checked by `protocol`.
     pub link: Option<String>,
+    /// The service plays it for paying accounts only (SoundCloud Go+); it has no link then.
+    pub paid: bool,
     pub idx: u32,
 }
 
@@ -362,7 +364,7 @@ impl Search {
             let items: Vec<Value> = s
                 .hits
                 .iter()
-                .map(|h| json!({ "kind": h.kind.key(), "label": h.kind.label(), "title": h.title, "subtitle": h.subtitle, "art": h.art, "explicit": h.explicit, "canQueue": h.link.is_some(), "idx": h.idx }))
+                .map(|h| json!({ "kind": h.kind.key(), "label": h.kind.label(), "title": h.title, "subtitle": h.subtitle, "art": h.art, "explicit": h.explicit, "canQueue": h.link.is_some(), "paid": h.paid, "idx": h.idx }))
                 .collect();
             let (status, error) = match &s.status {
                 Status::Idle => ("idle", None),
@@ -390,7 +392,7 @@ mod tests {
     use super::*;
 
     fn hit(i: u32) -> Hit {
-        Hit { kind: Kind::Song, title: format!("Song {i}"), subtitle: String::new(), art: None, explicit: false, link: None, idx: i }
+        Hit { kind: Kind::Song, title: format!("Song {i}"), subtitle: String::new(), art: None, explicit: false, link: None, paid: false, idx: i }
     }
 
     /// SoundCloud switched off: it must take no part in any of these.

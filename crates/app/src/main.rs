@@ -299,6 +299,9 @@ fn main() {
         queue_path,
         mixes,
         mixes_path,
+        elsewhere: Default::default(),
+        looked: Vec::new(),
+        play_on_row: None,
         reading_since: None,
         lyrics: Default::default(),
         hold_sent: Default::default(),
@@ -319,6 +322,7 @@ fn main() {
             log(format!("{} is switched off", svc.key()));
         }
     }
+    app.sync_look();
     app.layout();
     app.show(shown);
     // Duetport opens on Home; the last service is one click (or Esc) away.

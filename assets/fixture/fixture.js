@@ -17,8 +17,17 @@
     for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(Math.sin((2 * Math.PI * freq * i) / rate) * amp * 32767), true);
     return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
   };
+  // "broken ..." songs never start here, and asked for by title and artist (a lookup from another
+  // service) the stand-ins know them: "top" songs only as a live recording, "two" songs not at
+  // all, the rest under their own name.
+  const asked = (q) => {
+    const m = /^(broken .+?) Test tones/i.exec(q);
+    if (!m) return null;
+    const name = m[1];
+    return { none: /two/.test(name), title: /top/.test(name) ? name + ' (Live)' : name, id: 'fxelse' + name.replace(/[^A-Za-z0-9]/g, '').slice(6, 24) };
+  };
   // SoundCloud's stand-in is a page of its own, in soundcloud.js.
-  window.__fixtureTools = { wav, $ };
+  window.__fixtureTools = { wav, $, asked };
   if (new URLSearchParams(location.search).get('svc') === 'soundcloud') return;
 
   $('svc').textContent = svc === 'spotify' ? 'Spotify stand-in' : 'YouTube Music stand-in';
@@ -319,7 +328,14 @@
   const renderYtm = (q) => {
     results.replaceChildren();
     const sp = el('ytmusic-search-page');
-    if (q === 'nothing') {
+    const own = asked(q);
+    if (own && !own.none) {
+      known[own.id] = own.title;
+      sp.appendChild(el('ytmusic-responsive-list-item-renderer', {}, null, [
+        art(1), el('div', { class: 'title' }, null, [el('a', { href: 'watch?v=' + own.id, 'data-title': own.title }, own.title)]),
+        el('div', { class: 'secondary-flex-columns' }, null, [el('yt-formatted-string', {}, 'Song • Test tones • Tones • 0:30')]), ytmLike(own.title),
+      ]));
+    } else if (q === 'nothing' || own) {
       sp.appendChild(el('ytmusic-message-renderer', {}, 'No results found'));
     } else {
       const card = el('ytmusic-card-shelf-renderer', {}, null, [el('div', { class: 'main-card-container' }, null, [
@@ -349,13 +365,15 @@
   const renderSpotifyRows = (q) => {
     results.replaceChildren();
     const grid = el('div', { role: 'grid' });
+    const own = asked(q);
     const [top, one, two] = idsFor(q, 'top', 'one', 'two');
     known[top] = q + ' top song'; known[one] = q + ' song one'; known[two] = q + ' song two';
     const rows = [['top song', '/track/' + top, 'Song', 1], ['song one', '/track/' + one, 'Song', 2], ['song two', '/track/' + two, 'Song', 3], ['album', '/album/fx', 'Album', 3]];
-    const add = ([name, href, kind, n]) => {
+    if (own) { known[own.id] = own.title; rows.splice(0, 4, ['', '/track/' + own.id, 'Song', 1, own.title]); }
+    const add = ([name, href, kind, n, full]) => {
       const row = grid.appendChild(el('div', { role: 'row' }, null, [
         el('div', { 'data-testid': 'entity-image' }, null, [art(n)]),
-        el('a', { href }, null, [el('span', { 'data-testid': 'title' }, q + ' ' + name)]),
+        el('a', { href }, null, [el('span', { 'data-testid': 'title' }, full || q + ' ' + name)]),
         // "song one" carries Spotify's bare "E" tag in its subtitle.
         el('span', { 'data-testid': 'subtitle' }, null, (name === 'song one' ? [el('span', {}, 'E')] : []).concat([el('span', {}, kind), el('a', { href: '/artist/fx' }, 'Test tones')])),
         el('button', { 'aria-label': 'Play ' + q + ' ' + name, 'data-title': q + ' ' + name }, '>'),
@@ -374,9 +392,10 @@
     setTimeout(() => { if (grid.isConnected) rows.slice(2).forEach(add); }, 600);
   };
   const renderSpotify = (q) => {
-    if (q !== 'nothing' && !/^classic/.test(q)) { renderSpotifyRows(q); return; }
+    const own = asked(q);
+    if (q !== 'nothing' && !/^classic/.test(q) && !(own && own.none)) { renderSpotifyRows(q); return; }
     results.replaceChildren();
-    if (q === 'nothing') { results.appendChild(el('h1', {}, 'No results found for "' + q + '"')); return; }
+    if (q === 'nothing' || own) { results.appendChild(el('h1', {}, 'No results found for "' + q + '"')); return; }
     const [topId, one, two] = idsFor(q, 'top', 'one', 'two');
     known[topId] = q + ' top song'; known[one] = q + ' song one'; known[two] = q + ' song two';
     const top = el('div', { 'data-testid': 'top-result-card' }, null, [

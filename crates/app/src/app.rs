@@ -13,12 +13,14 @@ use duetport_core::{
     svc::PerSvc,
     history::History,
     layout::{main_layout, queue_beside, with_queue},
+    elsewhere::{Answer, Elsewhere, For, Why},
     likes::{self, Likes},
     lyrics::{Lyrics, Status as LyricsStatus},
     popup::Popup,
     presence::{Presence, Update},
+    matching,
     mixes::{self, Added, Mixes},
-    protocol::{self, FrameCmd, MixFrom, PageMsg},
+    protocol::{self, FrameCmd, MixFrom, PageMsg, SongRef},
     queue::{self, NewItem, Queue},
     search::{Hit, Kind, Search},
     settings::{Settings, WindowBounds},
@@ -109,6 +111,12 @@ pub struct App {
     pub queue_path: PathBuf,
     /// The user's own playlists and their file.
     pub mixes: Mixes,
+    /// Songs their own service cannot play, looked for in the others.
+    pub elsewhere: Elsewhere,
+    /// Pages that are searching for one, to step back afterwards.
+    pub looked: Vec<Svc>,
+    /// The queue's row "Play on..." was opened for.
+    pub play_on_row: Option<u32>,
     pub mixes_path: PathBuf,
     /// While a page is read: when it last said so.
     pub reading_since: Option<Instant>,
@@ -181,6 +189,7 @@ impl App {
         let i = svc.idx();
         self.search.set_on(svc, on);
         self.queue.set_on(svc, on);
+        self.sync_look();
         self.lyrics.page_reset(svc);
         self.picks[i] = None;
         self.hold_sent[i] = None;
@@ -290,7 +299,7 @@ impl App {
     /// the chosen service shows. A service page is its own window on top of the frame, so it
     /// steps aside while the like list is open.
     fn panel_open(&self) -> bool {
-        self.settings_open || self.search.open || self.likes.finder.is_some() || self.mixes.pick || (self.side_open() && !self.queue_beside())
+        self.settings_open || self.search.open || self.likes.finder.is_some() || self.mixes.pick || self.elsewhere.open || (self.side_open() && !self.queue_beside())
     }
 
     /// The page the user sees. One that could not load stays hidden: the frame says so instead
@@ -383,6 +392,7 @@ impl App {
                 "miniOnTop": self.settings.mini_on_top,
                 "history": self.settings.history,
                 "songPopup": self.settings.song_popup,
+                "elsewhere": self.settings.elsewhere,
                 "discord": self.settings.discord,
             }),
         );
@@ -395,6 +405,8 @@ impl App {
         let mut q = self.queue.to_json();
         q["beside"] = json!(self.queue_beside());
         o.insert("queue".into(), q);
+        let on: Vec<Svc> = Svc::ALL.into_iter().filter(|s| self.can_look(*s)).collect();
+        o.insert("elsewhere".into(), self.elsewhere.to_json(&on));
         let track = self.player.now_playing(self.now_ms()).filter(|n| !n.in_ad).and_then(|n| Some((n.svc, n.track?.link?)));
         o.insert("mixes".into(), self.mixes.state_json(track.as_ref().map(|(s, l)| (*s, l.as_str()))));
         o.insert("lyrics".into(), json!({ "open": self.lyrics.open, "beside": self.queue_beside() }));
@@ -621,6 +633,7 @@ impl App {
         self.check_sleep();
         self.check_popup();
         self.check_reading();
+        self.check_elsewhere();
         self.check_discord();
         // While a search runs, ask the pages for their results. Asking from here keeps working
         // when a hidden page's own timers are slowed down.
@@ -695,6 +708,7 @@ impl App {
         if open {
             self.settings_open = false;
             self.mixes.pick = false;
+            self.end_play_on();
             let _ = self.frame.focus();
         }
         self.apply_visibility();
@@ -713,8 +727,11 @@ impl App {
     }
 
     /// Sends searches to the pages. Logs only the query's length, never the query.
-    fn send_searches(&self, sends: Vec<duetport_core::search::Dispatch>) {
+    fn send_searches(&mut self, sends: Vec<duetport_core::search::Dispatch>) {
         for d in sends {
+            // The user's own search takes the page over; a lookup there is asked again later.
+            self.elsewhere.interrupted(d.svc);
+            self.looked.retain(|s| *s != d.svc);
             log(format!("search {} to {} ({} characters)", d.id, d.svc.key(), d.query.chars().count()));
             self.page_cmd(d.svc, "search", Some(json!({ "id": d.id, "q": d.query })));
         }
@@ -815,6 +832,9 @@ impl App {
             self.close_likes();
         }
         let Some((id, query)) = self.likes.start(svc, from, title, artist, q, self.now_ms()) else { return self.push_state() };
+        self.elsewhere.interrupted(svc);
+        self.looked.retain(|s| *s != svc);
+        self.end_play_on();
         log(format!("like {id}: looking for a song in {} ({} characters)", svc.key(), query.chars().count()));
         self.page_cmd(svc, "likeSearch", Some(json!({ "id": id, "q": query })));
         self.layout();
@@ -879,6 +899,15 @@ impl App {
                     log(format!("queue: {} went on past the song's end; pausing it", s.key()));
                     self.page_cmd(s, "pause", None);
                 }
+                queue::Action::Look { id, song, why } => {
+                    let places = matching::others(song.svc, |s| self.can_look(s));
+                    log(format!("elsewhere: a {} song cannot play ({why:?}); looking in {} other service(s)", song.svc.key(), places.len()));
+                    changed = true;
+                    if !self.elsewhere.look(song, why, For::Queue(id), places, self.now_ms()) {
+                        let fx = self.queue.found(id, None, &self.player, self.now_ms());
+                        self.apply_queue(fx);
+                    }
+                }
                 queue::Action::Changed => changed = true,
             }
         }
@@ -909,6 +938,164 @@ impl App {
             }
             None => self.queue_add(n, from),
         }
+    }
+
+    // ---- play it elsewhere ---------------------------------------------------------------------
+
+    /// This service's page can be asked for a song.
+    fn can_look(&self, svc: Svc) -> bool {
+        let s = self.player.get(svc);
+        self.settings.is_on(svc) && self.view(svc).is_some() && s.loaded && !s.load_failed
+    }
+
+    pub fn sync_look(&mut self) {
+        let on = Svc::ALL.into_iter().filter(|s| self.settings.is_on(*s)).count();
+        // One service on is enough when the song's own is off.
+        self.queue.set_look(self.settings.elsewhere && on > 0);
+    }
+
+    /// Keeps a lookup going: sends the searches it still owes, polls the pages, and acts on what
+    /// it came to. The user's own searches and lists go first, and nothing is asked during an ad.
+    fn check_elsewhere(&mut self) {
+        let was = self.elsewhere.to_json(&[]);
+        if let Some(For::Queue(id)) = self.elsewhere.looking()
+            && self.queue.looking() != Some(id)
+        {
+            log("elsewhere: no longer needed");
+            self.elsewhere.cancel();
+            self.step_back();
+        }
+        for svc in self.elsewhere.asked() {
+            if self.can_look(svc) {
+                self.page_cmd(svc, "searchPoll", None);
+            } else {
+                self.elsewhere.gone(svc);
+            }
+        }
+        if self.elsewhere.looking().is_some() {
+            let ad = self.player.owner().is_some_and(|o| self.player.in_ad(o));
+            let free = |s: Svc| {
+                !ad && !self.player.in_ad(s)
+                    && !self.search.searching(s)
+                    && self.likes.finder.as_ref().is_none_or(|f| f.svc != s)
+                    && self.mixes.reading.as_ref().is_none_or(|r| r.svc != s)
+            };
+            let sends = self.elsewhere.send(free, self.now_ms());
+            for d in sends {
+                log(format!("elsewhere {}: asking {} ({} characters)", d.id, d.svc.key(), d.query.chars().count()));
+                self.page_cmd(d.svc, "lookSearch", Some(json!({ "id": d.id, "q": d.query })));
+                self.looked.push(d.svc);
+            }
+        }
+        if let Some(a) = self.elsewhere.tick(self.now_ms()) {
+            self.on_answer(a);
+        } else if was != self.elsewhere.to_json(&[]) {
+            self.push_state();
+        }
+    }
+
+    /// The pages that searched go back to where they were.
+    fn step_back(&mut self) {
+        for svc in std::mem::take(&mut self.looked) {
+            self.page_cmd(svc, "lookEnd", None);
+        }
+    }
+
+    fn on_answer(&mut self, a: Answer) {
+        self.step_back();
+        let now = self.now_ms();
+        let fx = match a {
+            Answer::Sure { who, song } => {
+                log(format!("elsewhere: sure match in {}", song.svc.key()));
+                match who {
+                    For::Queue(id) => self.queue.found(id, Some(song), &self.player, now),
+                    For::User => return self.play_other(song),
+                }
+            }
+            Answer::Unsure { who, offers } => {
+                log(format!("elsewhere: no sure match, {offers} look-alikes"));
+                match who {
+                    For::Queue(id) => self.queue.found(id, None, &self.player, now),
+                    For::User => Vec::new(),
+                }
+            }
+        };
+        self.apply_queue(fx);
+        self.push_state();
+    }
+
+    /// The user chose where a song plays: now, and no longer from its place in the queue.
+    fn play_other(&mut self, song: NewItem) {
+        log(format!("elsewhere: playing it in {}", song.svc.key()));
+        let mut fx = match self.play_on_row.take() {
+            Some(row) => self.queue.remove(row),
+            None => Vec::new(),
+        };
+        fx.extend(self.queue.play_song(song, &self.player, self.now_ms()));
+        self.apply_visibility();
+        self.apply_queue(fx);
+        self.push_state();
+    }
+
+    /// The song a row or the dock shows. One without a link of its own (Go+ only) has none here.
+    fn song_of(&self, r: &SongRef) -> Option<NewItem> {
+        match r {
+            SongRef::Playing => {
+                let n = self.player.now_playing(self.now_ms()).filter(|n| !n.in_ad)?;
+                let t = n.track.filter(|t| !t.title.is_empty())?;
+                Some(NewItem { svc: n.svc, link: t.link.unwrap_or_default(), title: t.title, artist: t.artist, art: t.artwork })
+            }
+            SongRef::Hit { svc, id, idx } => {
+                let h = self.search.hit(*svc, *id, *idx).filter(|h| matches!(h.kind, Kind::Song | Kind::Video))?;
+                Some(NewItem { svc: *svc, link: h.link.clone().unwrap_or_default(), title: h.title.clone(), artist: matching::first_artist(&h.subtitle).into(), art: h.art.clone() })
+            }
+            SongRef::Queue(id) => self.queue.items().iter().find(|i| i.id == *id).map(|i| NewItem { svc: i.svc, link: i.link.clone(), title: i.title.clone(), artist: i.artist.clone(), art: i.art.clone() }),
+            SongRef::Mix { id, song } => self.mixes.songs(*id, Some(*song)).into_iter().next(),
+            SongRef::Recent { svc, link } => self.history.plays().iter().rev().find(|p| p.svc == *svc && p.link.as_ref() == Some(link)).map(|p| NewItem {
+                svc: *svc,
+                link: link.clone(),
+                title: p.title.clone(),
+                artist: p.artist.clone(),
+                art: p.art.clone(),
+            }),
+        }
+    }
+
+    fn play_on(&mut self, r: SongRef) {
+        let Some(song) = self.song_of(&r) else { return };
+        self.close_likes();
+        self.mixes.pick = false;
+        self.play_on_row = if let SongRef::Queue(id) = r { Some(id) } else { None };
+        let places = matching::others(song.svc, |s| self.can_look(s));
+        self.elsewhere.ask(song);
+        // Only one place to look: look there right away.
+        if let [only] = places[..] {
+            self.play_on_in(only);
+        }
+        self.apply_visibility();
+        self.push_state();
+    }
+
+    fn play_on_in(&mut self, svc: Svc) {
+        let Some(song) = self.elsewhere.song().cloned().filter(|s| s.svc != svc && self.can_look(svc)) else { return };
+        // A lookup the queue waits for is over: the user decides now.
+        self.elsewhere.look(song, Why::Asked, For::User, vec![svc], self.now_ms());
+        self.push_state();
+    }
+
+    /// Closes the list; a page still looking for it steps back.
+    fn end_play_on(&mut self) {
+        self.elsewhere.close();
+        if self.elsewhere.looking().is_none() {
+            self.step_back();
+        }
+        self.play_on_row = None;
+    }
+
+    fn close_play_on(&mut self) {
+        self.end_play_on();
+        self.apply_visibility();
+        self.push_state();
     }
 
     // ---- mixes ---------------------------------------------------------------------------------
@@ -994,6 +1181,7 @@ impl App {
         let was_up = Svc::ALL.into_iter().find(|s| self.up(*s));
         if open {
             self.close_likes();
+            self.end_play_on();
             self.mixes.page = None;
             self.mixes.note = None;
             if let Some(s) = was_up {
@@ -1281,6 +1469,17 @@ impl App {
             PageMsg::Results { id, outcome, done } => return self.on_results(svc, id, outcome, done),
             PageMsg::Picks { v, items } => return self.on_picks(svc, v, items),
             PageMsg::SkipSpot(at) => return self.on_skip_spot(svc, at),
+            PageMsg::CannotPlay(link) => {
+                log(format!("{} offers no Play for the song asked for", svc.key()));
+                let fx = self.queue.refused(svc, &link, &self.player, self.now_ms());
+                return self.apply_queue(fx);
+            }
+            PageMsg::LookResults { id, hits, done } => {
+                if let Some(a) = self.elsewhere.answer(svc, id, &hits, done, self.now_ms()) {
+                    self.on_answer(a);
+                }
+                return;
+            }
             PageMsg::SkipLabel(text) => return self.skip.label[svc.idx()] = text,
             PageMsg::SkipReady => return self.on_skip_ready(svc),
             PageMsg::LikeMatches { id, outcome, done } => {
@@ -1405,6 +1604,8 @@ impl App {
             if self.mixes.adding().is_some() {
                 self.sync_adding();
             }
+            // A lookup there is asked again as well.
+            self.elsewhere.interrupted(svc);
             if let Some(d) = self.search.again(svc, self.now_ms()) {
                 log(format!("search {}: asked again, {} has a new page", d.id, svc.key()));
                 self.send_searches(vec![d]);
@@ -1525,7 +1726,15 @@ impl App {
             }
             FrameCmd::Replay { svc, link } => {
                 log(format!("home: play a recent {} track again", svc.key()));
-                self.page_cmd(svc, "open", Some(json!({ "link": link })));
+                match self.song_of(&SongRef::Recent { svc, link: link.clone() }) {
+                    // Started like a queued song, so one that does not start is noticed.
+                    Some(song) => {
+                        self.elsewhere.forget_note();
+                        let fx = self.queue.play_song(song, &self.player, self.now_ms());
+                        self.apply_queue(fx);
+                    }
+                    None => self.page_cmd(svc, "open", Some(json!({ "link": link }))),
+                }
             }
             FrameCmd::OpenPick { svc, id, idx } => self.open_pick(svc, id, idx),
             FrameCmd::ClearHistory => {
@@ -1622,6 +1831,32 @@ impl App {
             FrameCmd::QueueRestore => {
                 let fx = self.queue.restore();
                 self.apply_queue(fx);
+            }
+            FrameCmd::PlayOn(r) => self.play_on(r),
+            FrameCmd::PlayOnIn(svc) => self.play_on_in(svc),
+            FrameCmd::PlayOnPick(n) => {
+                if let Some(song) = self.elsewhere.pick(n) {
+                    self.step_back();
+                    self.play_other(song);
+                }
+            }
+            FrameCmd::PlayOnShow => {
+                self.close_likes();
+                self.mixes.pick = false;
+                self.play_on_row = None;
+                self.elsewhere.show_offer();
+                self.apply_visibility();
+                self.push_state();
+            }
+            FrameCmd::PlayOnClose => self.close_play_on(),
+            FrameCmd::PlayOnUndo => {
+                self.elsewhere.forget_note();
+                if let Some(((own, other), fx)) = self.queue.undo_move(&self.player, self.now_ms()) {
+                    log("elsewhere: undone by the user");
+                    self.elsewhere.refuse(&own, &other);
+                    self.apply_queue(fx);
+                }
+                self.push_state();
             }
             FrameCmd::MixNew { name, from } => {
                 let songs = match from {
@@ -1737,6 +1972,7 @@ impl App {
                 let fx = self.player.set_ad_mute(value);
                 self.apply(fx);
             }
+            "elsewhere" => self.sync_look(),
             "discord" => {
                 self.presence = Presence::default();
                 self.discord.set_on(value);

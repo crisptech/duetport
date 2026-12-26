@@ -16,7 +16,7 @@ use duetport_core::{
     layout::{main_layout, with_queue},
     likes::{self, Status as LikeStatus},
     lyrics::Status as LyStatus,
-    protocol::FrameCmd,
+    protocol::{FrameCmd, SongRef},
     queue::NewItem,
     search::{Hit, Kind, Status},
     settings::Settings,
@@ -448,7 +448,7 @@ fn both(a: &App) -> String {
 }
 
 /// Add-to-queue buttons in the frame's results: [YouTube Music, Spotify].
-const ADD_PROBE: &str = "[document.querySelectorAll('.col[data-svc=ytm] .add').length, document.querySelectorAll('.col[data-svc=spotify] .add').length]";
+const ADD_PROBE: &str = "[document.querySelectorAll('.col[data-svc=ytm] .add:not(.swap)').length, document.querySelectorAll('.col[data-svc=spotify] .add:not(.swap)').length]";
 /// The queue panel: shown, beside the page, rows.
 const QPANEL_PROBE: &str = "[!document.getElementById('queue').hidden, document.body.classList.contains('q-beside'), document.querySelectorAll('#q-list .q-row').length]";
 /// Hovers the first song row of a service page and presses Duetport's own button on it, as a
@@ -2697,7 +2697,7 @@ fn soundcloud_steps() -> Vec<Step> {
                 c.scripts.remove("cols");
             },
             check: |a, c, ms| {
-                let got: Vec<_> = hits(a, SC).iter().map(|h| (h.title.clone(), h.kind.key(), h.link.is_some(), h.subtitle.contains("Go+"))).collect();
+                let got: Vec<_> = hits(a, SC).iter().map(|h| (h.title.clone(), h.kind.key(), h.link.is_some(), h.paid)).collect();
                 let want = [("cloud artist", "profile", false, false), ("cloud song one", "song", true, false), ("cloud plus song", "song", false, true), ("cloud song two", "song", true, false), ("cloud set", "playlist", false, false)];
                 ok_if(got.len() == 5 && got.iter().zip(want).all(|(g, w)| (g.0.as_str(), g.1, g.2, g.3) == w), || format!("{got:?}"))?;
                 ok_if(!hits(a, Svc::Ytm).is_empty() && !hits(a, Svc::Spotify).is_empty(), || sides(a))?;
@@ -2993,9 +2993,10 @@ fn soundcloud_steps() -> Vec<Step> {
             },
         },
         Step {
-            name: "that is saved; its queued song stays listed but is passed over",
+            name: "that is saved; its queued song stays listed but, with looking elsewhere off, is passed over",
             timeout_ms: 8_000,
             action: |a, t, _| {
+                a.set_setting("elsewhere", false);
                 a.handle(FrameCmd::HomePanel(true), false, t);
                 a.handle(FrameCmd::Search("after".into()), false, t);
             },
@@ -3028,6 +3029,7 @@ fn soundcloud_steps() -> Vec<Step> {
             action: |a, t, c| {
                 a.handle(FrameCmd::QueueClear, false, t);
                 c.scripts.remove("pieces");
+                a.set_setting("elsewhere", true);
                 a.handle(FrameCmd::Service { svc: SC, on: true }, false, t);
             },
             check: |a, c, ms| {
@@ -3656,6 +3658,335 @@ fn mix_steps() -> Vec<Step> {
     ]
 }
 
+/// The dock's note about a song from another service: [text, its button].
+const NOTE_PROBE: &str = "(function(){var g=function(i){return document.getElementById(i)},m=g('mode');return m.hidden||!m.classList.contains('note')?[]:[g('mode-sub').textContent,g('mode-end').hidden?'':g('mode-end').textContent]})()";
+/// "Play on another service": [shown, services offered, matches, the keyboard is in it].
+const ELSE_PROBE: &str = "(function(){var b=document.getElementById('else-pick');return [!b.hidden,Array.prototype.map.call(document.querySelectorAll('#ep-on button'),function(x){return x.dataset.svc}).join(),document.querySelectorAll('#ep-list .lp-row').length,b.contains(document.activeElement)]})()";
+/// What of the list, the dock or the note sticks out of the window.
+const ELSE_FITS_PROBE: &str = "(function(){var out=[],w=innerWidth,h=innerHeight;document.querySelectorAll('#else-pick,#else-pick button,#bar button,#mode,#mode-sub').forEach(function(e){var r=e.getBoundingClientRect();if(r.width&&(r.left<0||r.top<0||r.right>w+0.5||r.bottom>h+0.5))out.push(e.id||e.className)});return [w,out.join()]})()";
+
+fn else_note(a: &App) -> String {
+    a.elsewhere.to_json(&[])["note"]["text"].as_str().unwrap_or("").to_string()
+}
+
+fn song(svc: Svc, id: &str, title: &str) -> NewItem {
+    let link = match svc {
+        Svc::Ytm => format!("watch?v={id}"),
+        Svc::Spotify => format!("/track/{id}"),
+        Svc::SoundCloud => format!("/duetport/{id}"),
+    };
+    NewItem { svc, link, title: title.into(), artist: "Test tones".into(), art: None }
+}
+
+/// The queue holds just these songs, and the first one starts.
+fn start_queue(a: &mut App, t: Ev, songs: Vec<NewItem>) {
+    a.handle(FrameCmd::QueueClear, false, t);
+    let ids: Vec<u32> = songs.into_iter().filter_map(|s| a.queue.add(s)).collect();
+    if let Some(id) = ids.first() {
+        a.handle(FrameCmd::QueuePlay(*id), false, t);
+    }
+}
+
+/// The queue plays this song in one of these services, and the note says so.
+fn moved_to(a: &App, to: &[Svc], title: &str, note: &str) -> Result<(), String> {
+    let on = a.queue.now().filter(|n| n.item.title == title && to.contains(&n.item.svc)).map(|n| n.item.svc);
+    let begun = a.queue.now().is_some_and(|n| n.phase == duetport_core::queue::Phase::Playing);
+    ok_if(begun && on.is_some_and(|s| playing(a, s)) && else_note(a).contains(note), || format!("{}; note {:?}", both(a), else_note(a)))
+}
+
+fn page_up(a: &App) -> bool {
+    Svc::ALL.iter().any(|s| a.view(*s).is_some_and(|v| views::is_visible(v) == Some(true)))
+}
+
+fn else_steps() -> Vec<Step> {
+    const ONE: &str = "broken song one";
+    vec![
+        Step {
+            name: "YouTube Music and Spotify are loaded afresh",
+            timeout_ms: 10_000,
+            action: |a, _, c| {
+                for (s, k) in [(Svc::Ytm, "pgY"), (Svc::Spotify, "pgS")] {
+                    c.scripts.remove(k);
+                    let home = serde_json::to_string(&a.cfgs[s.idx()].url).unwrap();
+                    let _ = view_of(a, s).evaluate_script(&format!("window.__old=1;location.replace({home})"));
+                }
+            },
+            check: |a, c, ms| {
+                for (s, k) in [(Svc::Ytm, "pgY"), (Svc::Spotify, "pgS")] {
+                    if ms % 1000 < 200 {
+                        eval_into(view_of(a, s), a, k, "(window.__old||!window.__duetport||!window.__fixture)?0:1");
+                    }
+                }
+                let seen = ["pgY", "pgS"].map(|k| c.scripts.get(k).cloned().unwrap_or_default());
+                ok_if(ms > 600 && seen.iter().all(|s| s == "1"), || format!("{seen:?}"))
+            },
+        },
+        Step {
+            name: "a queued song whose service is off plays from another one, and the dock says so",
+            timeout_ms: 12_000,
+            action: |a, t, c| {
+                c.scripts.remove("note");
+                a.set_service(Svc::SoundCloud, false);
+                a.handle(FrameCmd::QueuePanel(false), false, t);
+                a.set_home_open(false);
+                start_queue(a, t, vec![song(Svc::SoundCloud, "fxbrokenone", ONE), song(Svc::Spotify, "fxnext1", "Next one")]);
+            },
+            check: |a, c, ms| {
+                moved_to(a, &[Svc::Ytm, Svc::Spotify], ONE, "SoundCloud is switched off")?;
+                let from = a.queue.now().map_or("", |n| n.item.svc.label());
+                probe_until(&a.frame, a, c, ms, "note", NOTE_PROBE, &format!("[\"Playing from {from}: SoundCloud is switched off.\",\"Undo\"]"))
+            },
+        },
+        Step {
+            name: "the pages that were asked are back where they were",
+            timeout_ms: 5_000,
+            action: |_, _, c| {
+                c.scripts.remove("pgY");
+                c.scripts.remove("pgS");
+            },
+            check: |a, c, ms| {
+                for (s, k) in [(Svc::Ytm, "pgY"), (Svc::Spotify, "pgS")] {
+                    if ms % 1000 < 200 {
+                        eval_into(view_of(a, s), a, k, "window.__fixture.state().page");
+                    }
+                }
+                let seen = ["pgY", "pgS"].map(|k| c.scripts.get(k).cloned().unwrap_or_default());
+                ok_if(seen.iter().all(|s| !s.is_empty() && s != "\"search\""), || format!("{seen:?}"))
+            },
+        },
+        Step {
+            name: "Undo goes on with the next song",
+            timeout_ms: 8_000,
+            action: |a, _, c| {
+                c.stash.insert("on", a.queue.now().map_or("", |n| n.item.svc.key()).to_string());
+                click(a, "mode-end");
+            },
+            check: |a, _, _| ok_if(queue_now(a).as_deref() == Some("Next one") && playing(a, Svc::Spotify) && else_note(a).is_empty(), || format!("{} {:?}", both(a), else_note(a))),
+        },
+        Step {
+            name: "and that match is not taken again for the song: the other service's is",
+            timeout_ms: 12_000,
+            action: |a, t, _| start_queue(a, t, vec![song(Svc::SoundCloud, "fxbrokenone", ONE)]),
+            check: |a, c, _| {
+                moved_to(a, &[Svc::Ytm, Svc::Spotify], ONE, "Playing from")?;
+                ok_if(a.queue.now().is_some_and(|n| n.item.svc.key() != c.stash["on"]), || format!("{:?} again", c.stash["on"]))
+            },
+        },
+        Step {
+            name: "a song that only looks alike is not played: the queue moves on and the dock offers it",
+            timeout_ms: 14_000,
+            action: |a, t, c| {
+                c.scripts.remove("note");
+                start_queue(a, t, vec![song(Svc::SoundCloud, "fxbrokentop", "broken top song"), song(Svc::Ytm, "fxnext2", "Next two")]);
+            },
+            check: |a, c, ms| {
+                ok_if(queue_now(a).as_deref() == Some("Next two") && playing(a, Svc::Ytm), || both(a))?;
+                probe_until(&a.frame, a, c, ms, "note", NOTE_PROBE, r#"["\"broken top song\": SoundCloud is switched off.","Pick a match"]"#)
+            },
+        },
+        Step {
+            name: "its button lists the two look-alikes over the page",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("else");
+                click(a, "mode-end");
+            },
+            check: |a, c, ms| {
+                ok_if(!page_up(a), || "a page is still up".into())?;
+                probe_until(&a.frame, a, c, ms, "else", ELSE_PROBE, r#"[true,"ytm,spotify",2,true]"#)
+            },
+        },
+        Step {
+            name: "in the smallest window the list and the dock's note fit",
+            timeout_ms: 5_000,
+            action: |a, _, c| {
+                c.scripts.remove("fits");
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(720.0, 460.0));
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "fits", ELSE_FITS_PROBE, r#"[720,""]"#),
+        },
+        Step {
+            name: "picking one plays it, and the page is back",
+            timeout_ms: 8_000,
+            action: |a, _, _| {
+                a.window.set_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0));
+                let _ = a.frame.evaluate_script("document.querySelector('#ep-list .lp-row').click()");
+            },
+            check: |a, _, _| {
+                let on = a.player.owner();
+                ok_if(on.is_some_and(|s| title(a, s) == "broken top song (Live)" && playing(a, s)) && !a.elsewhere.open && page_up(a), || format!("{on:?} {} page {}", both(a), page_up(a)))
+            },
+        },
+        Step {
+            name: "a song no other service has is skipped, and the dock says why",
+            timeout_ms: 14_000,
+            action: |a, t, c| {
+                c.scripts.remove("note");
+                start_queue(a, t, vec![song(Svc::SoundCloud, "fxbrokentwo", "broken song two"), song(Svc::Spotify, "fxnext3", "Next three")]);
+            },
+            check: |a, c, ms| {
+                ok_if(queue_now(a).as_deref() == Some("Next three") && playing(a, Svc::Spotify), || both(a))?;
+                probe_until(&a.frame, a, c, ms, "note", NOTE_PROBE, r#"["\"broken song two\": SoundCloud is switched off, and no other service has it.",""]"#)
+            },
+        },
+        Step {
+            name: "the user's own search goes first, and the song is still found",
+            timeout_ms: 16_000,
+            action: |a, t, _| {
+                start_queue(a, t, vec![song(Svc::SoundCloud, "fxbrokenone", "broken song three")]);
+                a.handle(FrameCmd::SearchNow("mine".into()), false, t);
+            },
+            check: |a, _, _| {
+                ok_if([Svc::Ytm, Svc::Spotify].iter().all(|s| hits(a, *s).first().is_some_and(|h| h.title.starts_with("mine"))), || sides(a))?;
+                moved_to(a, &[Svc::Ytm, Svc::Spotify], "broken song three", "Playing from")
+            },
+        },
+        Step {
+            name: "with the setting off nothing is looked up: the song is passed over",
+            timeout_ms: 8_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::SearchNow(String::new()), false, t);
+                a.set_setting("elsewhere", false);
+                a.elsewhere.forget_note();
+                a.handle(FrameCmd::QueueClear, false, t);
+                a.queue.add(song(Svc::SoundCloud, "fxbrokenone", ONE));
+                a.queue.add(song(Svc::Ytm, "fxnext4", "Next four"));
+                a.handle(FrameCmd::Next(None), false, t);
+            },
+            check: |a, _, _| ok_if(queue_now(a).as_deref() == Some("Next four") && playing(a, Svc::Ytm) && a.elsewhere.looking().is_none() && else_note(a).is_empty(), || format!("{} {:?}", both(a), else_note(a))),
+        },
+        Step {
+            name: "a song SoundCloud keeps for paid accounts is looked up at once, not after 20 s",
+            timeout_ms: 14_000,
+            action: |a, _, _| {
+                a.set_setting("elsewhere", true);
+                a.set_service(Svc::SoundCloud, true);
+            },
+            check: |a, _, ms| {
+                ok_if(a.player.get(Svc::SoundCloud).loaded && ms > 1_500, || "SoundCloud not back".into())
+            },
+        },
+        Step {
+            name: "it plays from another service within 10 s",
+            timeout_ms: 10_000,
+            action: |a, t, _| start_queue(a, t, vec![song(Svc::SoundCloud, "fxpaidfour", "broken song four")]),
+            check: |a, _, _| moved_to(a, &[Svc::Ytm, Svc::Spotify], "broken song four", "SoundCloud wants a paid account for it"),
+        },
+        Step {
+            name: "a song that never starts is looked for after the usual wait, and plays",
+            timeout_ms: 40_000,
+            action: |a, t, _| start_queue(a, t, vec![song(Svc::Spotify, "fxbrokenfive", "broken song five")]),
+            check: |a, _, _| moved_to(a, &[Svc::Ytm, Svc::SoundCloud], "broken song five", "it would not start in Spotify"),
+        },
+        Step {
+            name: "a recent song from Home gets the same help, and is not called a queued song",
+            timeout_ms: 40_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::QueueClear, false, t);
+                let s = song(Svc::Spotify, "fxbrokensix", "broken song six");
+                let track = duetport_core::protocol::Track { title: s.title.clone(), artist: s.artist.clone(), link: Some(s.link.clone()), ..Default::default() };
+                a.history.begin(Svc::Spotify, &track, None, 1);
+                a.history.listen(6.0, None, None);
+                a.history.end();
+                a.handle(FrameCmd::Replay { svc: Svc::Spotify, link: s.link }, false, t);
+            },
+            check: |a, _, _| {
+                moved_to(a, &[Svc::Ytm, Svc::SoundCloud], "broken song six", "it would not start in Spotify")?;
+                ok_if(a.queue.to_json()["now"].is_null(), || "shown in the queue".into())
+            },
+        },
+        Step {
+            name: "\"on YouTube Music\" in the dock opens Play on another service, with the other two",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.scripts.remove("else");
+                a.set_home_open(false);
+                start_queue(a, t, vec![song(Svc::Ytm, "fxnext5", "Next five")]);
+            },
+            check: |a, c, ms| {
+                ok_if(playing(a, Svc::Ytm) && title(a, Svc::Ytm).contains("fxnext5"), || both(a))?;
+                if !a.elsewhere.open && ms > 600 && ms % 1000 < 200 {
+                    click(a, "play-on");
+                }
+                probe_until(&a.frame, a, c, ms, "else", ELSE_PROBE, r#"[true,"spotify,soundcloud",0,true]"#)
+            },
+        },
+        Step {
+            name: "Escape closes it and the page is back",
+            timeout_ms: 4_000,
+            action: |a, _, c| {
+                c.scripts.remove("else");
+                let _ = a.frame.evaluate_script("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+            },
+            check: |a, _, _| ok_if(!a.elsewhere.open && page_up(a), || format!("open={} page={}", a.elsewhere.open, page_up(a))),
+        },
+        Step {
+            name: "an ad plays",
+            timeout_ms: 6_000,
+            action: |a, _, _| {
+                let _ = view_of(a, Svc::Ytm).evaluate_script("window.__fixture.ad(5)");
+            },
+            check: |a, _, _| ok_if(a.player.in_ad(Svc::Ytm), || both(a)),
+        },
+        Step {
+            name: "a queue row's Play on another service waits for the ad to end, then plays it there",
+            timeout_ms: 16_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::QueueClear, false, t);
+                if let Some(id) = a.queue.add(song(Svc::Ytm, "fxseven", "broken song seven")) {
+                    a.handle(FrameCmd::PlayOn(SongRef::Queue(id)), false, t);
+                }
+                a.handle(FrameCmd::PlayOnIn(Svc::Spotify), false, t);
+            },
+            check: |a, c, ms| {
+                // Held back while the ad plays: nothing was asked, the list is still open.
+                if a.player.in_ad(Svc::Ytm) {
+                    if !a.elsewhere.asked().is_empty() || !a.elsewhere.open {
+                        eval_into(&a.frame, a, "adAsked", "1"); // remembered for the end
+                    }
+                    return Err("ad".into());
+                }
+                ok_if(!c.scripts.contains_key("adAsked"), || "asked during the ad".into())?;
+                ok_if(ms > 3_500 && playing(a, Svc::Spotify) && title(a, Svc::Spotify) == "broken song seven" && a.queue.items().is_empty() && !a.elsewhere.open, || both(a))
+            },
+        },
+        Step {
+            name: "Play on another service sits on search, queue, mix and recent rows",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.scripts.remove("rows");
+                let _ = a.frame.evaluate_script("document.querySelector('.chips [data-filter=all]').click()");
+                a.handle(FrameCmd::SearchNow("mixed".into()), false, t);
+                a.queue.add(song(Svc::Ytm, "fxnext8", "Next eight"));
+                a.handle(FrameCmd::QueuePanel(true), false, t);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "rows", "[document.querySelectorAll('.col .add.swap').length>=8,document.querySelectorAll('.col .add.swap.paid').length,document.querySelectorAll('#q-list .q-x').length,document.querySelectorAll('#recent .chipbox .swap').length>0]", "[true,1,2,true]"),
+        },
+        Step {
+            name: "with one service on there is no other to play on",
+            timeout_ms: 8_000,
+            action: |a, t, c| {
+                c.scripts.remove("rows");
+                a.handle(FrameCmd::SearchNow(String::new()), false, t);
+                a.set_service(Svc::SoundCloud, false);
+                a.set_service(Svc::Spotify, false);
+            },
+            check: |a, c, ms| probe_until(&a.frame, a, c, ms, "rows", "[document.querySelectorAll('#q-list .q-x').length,document.getElementById('play-on').hidden]", "[1,true]"),
+        },
+        Step {
+            name: "the other services come back",
+            timeout_ms: 15_000,
+            action: |a, t, _| {
+                a.handle(FrameCmd::QueueClear, false, t);
+                a.handle(FrameCmd::QueuePanel(false), false, t);
+                a.set_service(Svc::Spotify, true);
+                a.set_service(Svc::SoundCloud, true);
+            },
+            check: |a, _, _| ok_if(Svc::ALL.iter().all(|s| a.view(*s).is_some() && a.player.get(*s).loaded), || "not loaded".into()),
+        },
+    ]
+}
+
 /// Songs whose end is easy to miss: the queue's next song must not lose to the site's own.
 fn missed_end_steps() -> Vec<Step> {
     fn queue_spotify(a: &mut App, t: &EventLoopWindowTarget<UserEvent>, title: &str, link: &str) {
@@ -3973,6 +4304,7 @@ impl SelfTest {
         all.extend(discord_steps());
         all.extend(look_steps());
         all.extend(mix_steps());
+        all.extend(else_steps());
         all.extend(missed_end_steps());
         all.extend(reload_steps());
         all.extend(last);

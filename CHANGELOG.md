@@ -2,6 +2,19 @@
 
 All notable changes to Duetport are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.11.0 - 2026-12-25
+
+Play it elsewhere: a song that will not play in its own service plays from another one.
+
+- When a song from the queue, a mix or Jump back in cannot play (its service is switched off or did not load, it is for paid SoundCloud accounts only, or it does not start), Duetport looks it up in your other services. A sure match plays by itself; the dock says where it plays from and why, with **Undo**.
+- If songs only look alike (a live take, another artist's upload), nothing is guessed: the queue goes on and **Pick a match** in the dock lists them.
+- **Play on another service**, whenever you like: the two arrows on search results and on queue, mix and recent songs, or the service's name next to the artist in the dock. A SoundCloud song for paid accounts only now offers this in the search results.
+- Sure means the same title, artist and version. In a test with 30 songs looked up in both other services (60 lookups), 46 were sure and all 46 were the right song; 8 of the other 14 were songs SoundCloud keeps for paid accounts.
+- A song from Jump back in that does not start is now noticed (it used to stay silent).
+- Settings: "Play a song from another service when it will not play", on by default. It never looks during an ad, and a search you type goes first.
+
+171 unit tests and 305 built-in self-test checks pass (0.10.0: 154 and 282). Against 0.10.0 (interleaved runs on the built-in test pages, all three services on, on a PC in use): no measurable difference in start time (window ready in 0.92 s, 1.01), idle CPU (0.29%, 0.24%) or memory (428 MB right after the start, 420). Installer 2.11 MB (2.08).
+
 ## 0.10.0 - 2026-12-25
 
 Mixes: playlists of your own, across every service.

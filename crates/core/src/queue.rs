@@ -8,11 +8,13 @@
 //! - Ads are never paused, muted or cut by the queue: an ad plays out, then the queue goes on.
 //! - Songs of a service that is switched off stay in the list and are passed over.
 //! - When nothing waits, the playing service carries on with its own autoplay.
-//! - A queued song that does not start is tried once more, then skipped; two in a row stop the
-//!   queue until the user plays one of its songs.
+//! - A queued song that does not start is tried once more, then looked for in the other services
+//!   (`elsewhere`, when that is on), then skipped; two in a row stop the queue until the user plays
+//!   one of its songs. A song whose service is off or down is looked for at once.
 //!
 //! Saved to `queue.json` (the waiting songs only; the song playing is not restarted on launch).
 
+use crate::elsewhere::Why;
 use crate::protocol::Track;
 use crate::state::Player;
 use crate::store::{self, LoadNote};
@@ -51,7 +53,7 @@ pub struct Item {
 }
 
 /// A song for the queue, before it has an id.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewItem {
     pub svc: Svc,
     pub link: String,
@@ -62,6 +64,8 @@ pub struct NewItem {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// Its own service cannot play it: another one is looked for.
+    Looking,
     /// Asked to start; not heard playing yet.
     Starting,
     Playing,
@@ -83,6 +87,11 @@ pub struct Now {
     resumes: u8,
     /// The user paused: it stays paused.
     user_paused: bool,
+    /// Started by the user from Home, not from the waiting list: watched the same way.
+    asked: bool,
+    /// The song's own service and link, when it plays from another one.
+    moved: Option<(Svc, String)>,
+    why: Why,
 }
 
 /// What the app does for the queue.
@@ -90,6 +99,8 @@ pub struct Now {
 pub enum Action {
     /// Open this link in its service the site's own way (it starts playing).
     Open { svc: Svc, link: String },
+    /// Look for this song (item id) in the other services.
+    Look { id: u32, song: NewItem, why: Why },
     /// Press play in this service (its queued song stopped by itself just after it started).
     Play(Svc),
     /// Pause this service (the site went on to a song of its own past a missed hold).
@@ -119,6 +130,11 @@ pub struct Queue {
     last: Option<Seen>,
     /// Services switched off (not saved here).
     off: PerSvc<bool>,
+    /// Songs that cannot play may be looked for in the other services (the setting, and more than
+    /// one service on).
+    look: bool,
+    /// The song before the one in progress: it can still begin after it was passed over.
+    before: Option<Item>,
     /// The waiting songs a mix took the place of, to put back (not saved).
     replaced: Vec<Item>,
     /// The panel is open (not saved).
@@ -198,16 +214,25 @@ impl Queue {
 
     /// The next song to play: the first one whose service is on.
     fn next_at(&self) -> Option<usize> {
-        self.items.iter().position(|i| !self.off[i.svc.idx()])
+        self.items.iter().position(|i| self.look || !self.off[i.svc.idx()])
     }
 
     /// Switches a service on or off. Its song in progress is dropped with its page.
     pub fn set_on(&mut self, svc: Svc, on: bool) {
         self.off[svc.idx()] = !on;
         if !on {
-            self.now = self.now.take().filter(|n| n.item.svc != svc);
+            self.now = self.now.take().filter(|n| n.item.svc != svc || n.phase == Phase::Looking);
             self.last = self.last.take().filter(|l| l.0 != svc);
         }
+    }
+
+    pub fn set_look(&mut self, look: bool) {
+        self.look = look;
+    }
+
+    /// The song being looked for in the other services.
+    pub fn looking(&self) -> Option<u32> {
+        self.now.as_ref().filter(|n| n.phase == Phase::Looking).map(|n| n.item.id)
     }
 
     /// The user paused this service: its queued song is not started again by itself.
@@ -258,7 +283,7 @@ impl Queue {
 
     /// A mix was asked to play: its songs take the place of the waiting ones and the first starts.
     pub fn replace(&mut self, songs: Vec<NewItem>, name: &str, player: &Player, now_ms: u64) -> Vec<Action> {
-        if songs.iter().all(|s| self.off[s.svc.idx()]) {
+        if songs.is_empty() || (!self.look && songs.iter().all(|s| self.off[s.svc.idx()])) {
             return Vec::new();
         }
         let old = std::mem::take(&mut self.items);
@@ -282,7 +307,7 @@ impl Queue {
 
     /// What a mix saved from the queue holds: the queue's song playing now, then the waiting ones.
     pub fn songs(&self) -> Vec<NewItem> {
-        let all = self.now.iter().map(|n| &n.item).chain(&self.items);
+        let all = self.now.iter().filter(|n| !n.asked).map(|n| &n.item).chain(&self.items);
         all.map(|i| NewItem { svc: i.svc, link: i.link.clone(), title: i.title.clone(), artist: i.artist.clone(), art: i.art.clone() }).collect()
     }
 
@@ -328,13 +353,140 @@ impl Queue {
 
     fn start(&mut self, item: Item, player: &Player, now_ms: u64) -> Vec<Action> {
         let before = player.get(item.svc).meta.as_ref().map(key);
+        if let Some(old) = self.now.take() {
+            self.before = Some(old.item);
+        }
         let link = item.link.clone();
         let svc = item.svc;
-        self.now = Some(Now { item, phase: Phase::Starting, since_ms: now_ms, retried: false, before, playing_ms: now_ms, stopped_ms: None, resumes: 0, user_paused: false });
+        let why = if self.off[svc.idx()] {
+            Some(Why::Off)
+        } else if player.get(svc).load_failed {
+            Some(Why::PageDown)
+        } else {
+            None
+        };
+        self.now = Some(Now {
+            item,
+            phase: Phase::Starting,
+            since_ms: now_ms,
+            retried: false,
+            before,
+            playing_ms: now_ms,
+            stopped_ms: None,
+            resumes: 0,
+            user_paused: false,
+            asked: false,
+            moved: None,
+            why: Why::NoStart,
+        });
         self.stopped = false;
+        if let Some(why) = why.filter(|_| self.look) {
+            return self.look_for(why, player, now_ms);
+        }
         let mut fx = self.changed();
         fx.push(Action::Open { svc, link });
         fx
+    }
+
+    /// The song in progress cannot play where it is: the app looks for it elsewhere.
+    fn look_for(&mut self, why: Why, player: &Player, now_ms: u64) -> Vec<Action> {
+        // What plays now was there before: only a song that starts after this is the user's.
+        if let Some((o, s)) = player.owner().map(|o| (o, player.get(o)))
+            && let Some(t) = s.meta.as_ref().filter(|t| !t.title.is_empty() && !player.in_ad(o))
+        {
+            let k = key(t);
+            self.last = Some((o, k.0, k.1, player.position_now(o, now_ms), s.duration));
+        }
+        let Some(n) = self.now.as_mut() else { return Vec::new() };
+        n.phase = Phase::Looking;
+        n.why = why;
+        let i = &n.item;
+        let look = Action::Look { id: i.id, song: NewItem { svc: i.svc, link: i.link.clone(), title: i.title.clone(), artist: i.artist.clone(), art: i.art.clone() }, why };
+        let mut fx = self.changed();
+        fx.push(look);
+        fx
+    }
+
+    /// This service's page says it cannot play this song: no use waiting for it.
+    pub fn refused(&mut self, svc: Svc, link: &str, player: &Player, now_ms: u64) -> Vec<Action> {
+        let Some(n) = self.now.take_if(|n| n.phase == Phase::Starting && n.item.svc == svc && n.item.link == link) else { return Vec::new() };
+        if self.look && n.moved.is_none() {
+            self.now = Some(n);
+            return self.look_for(Why::Paid, player, now_ms);
+        }
+        self.gave_up(&n.item.title, false, n.asked, player, now_ms)
+    }
+
+    /// The lookup's answer for song `id`: this one plays instead, or nothing does.
+    pub fn found(&mut self, id: u32, other: Option<NewItem>, player: &Player, now_ms: u64) -> Vec<Action> {
+        if self.looking() != Some(id) {
+            return Vec::new();
+        }
+        let was = self.now.take().unwrap();
+        let Some(o) = other else {
+            // Only songs that were really tried count towards stopping: a list of songs whose
+            // service is off is passed over to its end, as before.
+            return self.gave_up(&was.item.title, was.why == Why::NoStart, was.asked, player, now_ms);
+        };
+        let from = (was.item.svc, was.item.link);
+        let mut fx = self.start(Item { id, svc: o.svc, link: o.link, title: o.title, artist: o.artist, art: o.art }, player, now_ms);
+        if let Some(n) = self.now.as_mut() {
+            n.moved = Some(from);
+            n.asked = was.asked;
+        }
+        if self.replaced.is_empty() {
+            self.note = None;
+        }
+        fx.push(Action::Changed);
+        fx
+    }
+
+    /// A song that did not start is passed over; two in a row stop the queue. One the user asked
+    /// for on Home leaves everything as it was: the music from before may still be playing.
+    fn gave_up(&mut self, title: &str, counts: bool, asked: bool, player: &Player, now_ms: u64) -> Vec<Action> {
+        if asked {
+            self.note = Some(format!("\"{title}\" did not start."));
+            return self.changed();
+        }
+        self.failed += u8::from(counts);
+        if self.failed >= 2 {
+            self.stopped = true;
+            self.note = Some(format!("\"{title}\" did not start either. The queue stopped; play one of its songs to go on."));
+            return self.changed();
+        }
+        self.note = Some(format!("\"{title}\" did not start, so it was skipped."));
+        let mut fx = self.start_next(player, now_ms);
+        if fx.is_empty() {
+            fx = self.changed();
+        }
+        fx
+    }
+
+    /// Plays this song now, from outside the waiting list (Home, or a match the user picked).
+    pub fn play_song(&mut self, n: NewItem, player: &Player, now_ms: u64) -> Vec<Action> {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.failed = 0;
+        let was_stopped = self.stopped;
+        let fx = self.start(Item { id, svc: n.svc, link: n.link, title: n.title, artist: n.artist, art: n.art }, player, now_ms);
+        self.stopped = was_stopped;
+        if let Some(n) = self.now.as_mut() {
+            n.asked = true;
+        }
+        fx
+    }
+
+    /// The song playing came from another service and the user does not want it: (its own link,
+    /// the other's), and the next song starts or that service pauses.
+    pub fn undo_move(&mut self, player: &Player, now_ms: u64) -> Option<((String, String), Vec<Action>)> {
+        let n = self.now.take_if(|n| n.moved.is_some())?;
+        let pair = (n.moved.unwrap().1, n.item.link);
+        let mut fx = self.start_next(player, now_ms);
+        if !fx.iter().any(|a| matches!(a, Action::Open { svc, .. } if *svc == n.item.svc)) {
+            fx.push(Action::Pause(n.item.svc));
+        }
+        fx.push(Action::Changed);
+        Some((pair, fx))
     }
 
     fn start_next(&mut self, player: &Player, now_ms: u64) -> Vec<Action> {
@@ -345,7 +497,7 @@ impl Queue {
 
     /// The user picked a queued song: it plays now (out of its place in the list).
     pub fn play_now(&mut self, id: u32, player: &Player, now_ms: u64) -> Vec<Action> {
-        let Some(i) = self.items.iter().position(|x| x.id == id && !self.off[x.svc.idx()]) else { return Vec::new() };
+        let Some(i) = self.items.iter().position(|x| x.id == id && (self.look || !self.off[x.svc.idx()])) else { return Vec::new() };
         let item = self.items.remove(i);
         self.failed = 0;
         self.note = None;
@@ -409,19 +561,13 @@ impl Queue {
             } else {
                 let waited = now_ms.saturating_sub(n.since_ms);
                 if waited >= GIVE_UP_MS {
-                    let title = n.item.title.clone();
-                    self.now = None;
-                    self.failed += 1;
-                    if self.failed >= 2 {
-                        self.stopped = true;
-                        self.note = Some(format!("\"{title}\" did not start either. The queue stopped; play one of its songs to go on."));
-                        fx.extend(self.changed());
+                    // Once per song: a match that does not start either is passed over.
+                    if self.look && n.moved.is_none() {
+                        fx.extend(self.look_for(Why::NoStart, player, now_ms));
                     } else {
-                        self.note = Some(format!("\"{title}\" did not start, so it was skipped."));
-                        fx.extend(self.start_next(player, now_ms));
-                        if fx.is_empty() {
-                            fx.push(Action::Changed);
-                        }
+                        let (title, asked) = (n.item.title.clone(), n.asked);
+                        self.now = None;
+                        fx.extend(self.gave_up(&title, true, asked, player, now_ms));
                     }
                 } else if waited >= RETRY_MS && !n.retried && !s.playing {
                     n.retried = true;
@@ -465,6 +611,12 @@ impl Queue {
                         self.now = None;
                         fx.push(Action::Changed);
                     }
+                    // Another song started by hand while one was being looked for: that one it is.
+                    let late = self.before.as_ref().is_some_and(|b| b.svc == o && same_song(b, t));
+                    if !ran_out && s.playing && !late && self.looking().is_some() {
+                        self.now = None;
+                        fx.push(Action::Changed);
+                    }
                     // The old song ran out and the site went on by itself: the hold missed it.
                     if ran_out && self.now.is_none() && self.wants_hold() {
                         fx.push(Action::Pause(o));
@@ -486,9 +638,9 @@ impl Queue {
         json!({
             "open": self.open,
             "items": self.items.iter().map(item).collect::<Vec<_>>(),
-            "now": self.now.as_ref().map(|n| {
+            "now": self.now.as_ref().filter(|n| !n.asked).map(|n| {
                 let mut v = item(&n.item);
-                v["starting"] = json!(n.phase == Phase::Starting);
+                v["starting"] = json!(n.phase != Phase::Playing);
                 v
             }),
             "note": self.note,
@@ -817,5 +969,123 @@ mod tests {
         assert_eq!(v["now"]["svc"], "spotify");
         assert_eq!(v["now"]["starting"], true);
         assert!(v["items"][0].get("link").is_none(), "links stay on our side");
+    }
+
+    /// Asked for at 0; still silent at the end of the wait. Returns what the queue does then.
+    fn silent(q: &mut Queue, p: &Player, at: u64) -> Vec<Action> {
+        q.tick(p, at + RETRY_MS);
+        q.tick(p, at + GIVE_UP_MS)
+    }
+
+    fn look_of(fx: &[Action]) -> Option<(u32, String, Why)> {
+        fx.iter().find_map(|a| if let Action::Look { id, song, why } = a { Some((*id, song.title.clone(), *why)) } else { None })
+    }
+
+    #[test]
+    fn a_song_that_does_not_start_is_looked_for_once() {
+        let (mut q, p) = (three(), Player::new(Svc::Ytm, false));
+        q.set_look(true);
+        q.next(&p, 0).unwrap();
+        let (id, title, why) = look_of(&silent(&mut q, &p, 0)).expect("looked for");
+        assert_eq!((title.as_str(), why, q.looking()), ("S1", Why::NoStart, Some(id)));
+        assert_eq!(q.to_json()["now"]["starting"], true);
+        assert!(q.ended(Svc::Ytm, &p, 21_000).is_empty(), "nothing else starts meanwhile");
+        let fx = q.found(id, Some(n(Svc::Ytm, "other00001", "S1 there")), &p, 22_000);
+        assert_eq!(opens(&fx), [(Svc::Ytm, "watch?v=other00001".into())]);
+        // That one is silent too: passed over, not looked for again.
+        let fx = silent(&mut q, &p, 22_000);
+        assert_eq!((look_of(&fx), opens(&fx).len()), (None, 1), "{fx:?}");
+        assert!(q.note().unwrap().contains("skipped"));
+    }
+
+    #[test]
+    fn a_service_that_is_off_or_down_is_not_waited_for() {
+        let (mut q, mut p) = (three(), Player::new(Svc::Ytm, false));
+        q.set_on(Svc::Spotify, false);
+        q.set_look(true);
+        let (id, title, why) = look_of(&q.next(&p, 0).unwrap()).unwrap();
+        assert_eq!((title.as_str(), why), ("S1", Why::Off));
+        // Not found: on to the next, and songs of a service that is off never stop the queue.
+        assert_eq!(opens(&q.found(id, None, &p, 10)), [(Svc::Ytm, "watch?v=ytm0000001".into())]);
+        assert!(!q.stopped());
+        p.load_result(Svc::Ytm, false);
+        q.set_on(Svc::Spotify, true);
+        let id = q.add(n(Svc::Ytm, "ytm0000009", "Y9")).unwrap();
+        assert_eq!(look_of(&q.play_now(id, &p, 50)).unwrap().2, Why::PageDown);
+        // Without the setting the song is passed over, as before.
+        let (mut q, p) = (three(), Player::new(Svc::Ytm, false));
+        q.set_on(Svc::Spotify, false);
+        assert_eq!(opens(&q.next(&p, 0).unwrap()), [(Svc::Ytm, "watch?v=ytm0000001".into())]);
+    }
+
+    #[test]
+    fn a_song_for_paid_accounts_is_not_waited_for() {
+        let (mut q, p) = (three(), Player::new(Svc::Ytm, false));
+        q.set_look(true);
+        q.next(&p, 0).unwrap();
+        assert!(q.refused(Svc::Spotify, "/track/other", &p, 900).is_empty(), "another song");
+        assert_eq!(look_of(&q.refused(Svc::Spotify, "/track/spot000001", &p, 900)).unwrap().2, Why::Paid);
+        let (mut q, p) = (three(), Player::new(Svc::Ytm, false));
+        q.next(&p, 0).unwrap();
+        assert_eq!(opens(&q.refused(Svc::Spotify, "/track/spot000001", &p, 900)), [(Svc::Ytm, "watch?v=ytm0000001".into())], "passed over at once");
+    }
+
+    #[test]
+    fn undo_goes_on_with_the_next_song() {
+        let (mut q, mut p) = (three(), Player::new(Svc::Ytm, false));
+        q.set_look(true);
+        q.next(&p, 0).unwrap();
+        let id = look_of(&silent(&mut q, &p, 0)).unwrap().0;
+        q.found(id, Some(n(Svc::SoundCloud, "other", "S1")), &p, 21_000);
+        plays(&mut p, Svc::SoundCloud, "S1", Some("/artist/other"), 1.0, 100.0, 21_500);
+        q.tick(&p, 21_500);
+        let ((own, other), fx) = q.undo_move(&p, 22_000).unwrap();
+        assert_eq!((own.as_str(), other.as_str()), ("/track/spot000001", "/artist/other"));
+        assert_eq!(opens(&fx), [(Svc::Ytm, "watch?v=ytm0000001".into())]);
+        assert!(fx.contains(&Action::Pause(Svc::SoundCloud)));
+        assert!(q.undo_move(&p, 22_000).is_none());
+    }
+
+    #[test]
+    fn a_song_from_home_is_watched_without_touching_the_list() {
+        let (mut q, p) = (three(), Player::new(Svc::Ytm, false));
+        q.set_look(true);
+        let fx = q.play_song(n(Svc::Spotify, "home000001", "H"), &p, 0);
+        assert_eq!(opens(&fx), [(Svc::Spotify, "/track/home000001".into())]);
+        assert!(q.to_json()["now"].is_null() && q.songs().len() == 3, "not part of the queue");
+        let id = look_of(&silent(&mut q, &p, 0)).unwrap().0;
+        assert!(opens(&q.found(id, None, &p, 25_000)).is_empty(), "what played before plays on");
+        assert_eq!((q.items().len(), q.stopped(), q.now().is_none()), (3, false, true));
+    }
+
+    #[test]
+    fn a_song_the_queue_had_just_started_does_not_end_the_lookup() {
+        let (mut q, mut p) = (three(), Player::new(Svc::Ytm, false));
+        q.set_look(true);
+        plays(&mut p, Svc::Ytm, "Old", None, 5.0, 100.0, 0);
+        q.tick(&p, 0);
+        q.set_on(Svc::Spotify, false);
+        let (spotify, ytm) = (q.items()[0].id, q.items()[1].id);
+        q.play_now(ytm, &p, 100);
+        // Passed over while it was still starting; it begins only now.
+        assert!(look_of(&q.play_now(spotify, &p, 200)).is_some());
+        plays(&mut p, Svc::Ytm, "Y1", Some("watch?v=ytm0000001"), 0.0, 100.0, 300);
+        q.tick(&p, 400);
+        assert_eq!(q.looking(), Some(spotify));
+    }
+
+    #[test]
+    fn a_song_started_by_hand_ends_the_lookup() {
+        let (mut q, mut p) = (three(), Player::new(Svc::Ytm, false));
+        q.set_look(true);
+        plays(&mut p, Svc::Ytm, "Old", None, 5.0, 100.0, 0);
+        q.tick(&p, 0);
+        let id = q.items()[0].id;
+        q.play_now(id, &p, 0);
+        silent(&mut q, &p, 0);
+        assert!(q.looking().is_some());
+        plays(&mut p, Svc::Ytm, "By hand", None, 0.5, 100.0, 21_000);
+        q.tick(&p, 21_000);
+        assert_eq!(q.looking(), None);
     }
 }

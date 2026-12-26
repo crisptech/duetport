@@ -7,6 +7,7 @@
 //! Nothing is liked without the user's click, and a like is never undone from here (Spotify's
 //! button on a liked song opens its "Add to playlist" dialog instead of unliking).
 
+use crate::matching::{clean_artist, clean_title};
 use crate::search;
 use crate::svc::Svc;
 use serde_json::{Value, json};
@@ -81,56 +82,6 @@ pub struct Likes {
 /// Identifies a song across services: its title and artist as the playing page names them.
 pub fn track_key(title: &str, artist: &str) -> String {
     format!("{}\u{1f}{}", title.trim().to_lowercase(), artist.trim().to_lowercase())
-}
-
-/// Bracketed parts that only describe the upload, not the song.
-fn is_noise(part: &str) -> bool {
-    let p = part.to_lowercase();
-    let words = ["official", "video", "audio", "lyric", "visuali", "hd", "hq", "4k", "mv", "explicit", "clean", "premiere"];
-    if ["free download", "free dl", "out now"].iter().any(|n| p.contains(n)) {
-        return true;
-    }
-    p.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).any(|w| words.iter().any(|n| w.starts_with(n)))
-}
-
-/// Drops "(Official Video)", "[Lyrics]", "(feat. X)", a trailing "HD" and the like.
-fn clean_title(title: &str) -> String {
-    let mut out = String::new();
-    let mut rest = title;
-    while let Some(i) = rest.find(['(', '[']) {
-        let close = if rest[i..].starts_with('(') { ')' } else { ']' };
-        let Some(j) = rest[i..].find(close).map(|j| i + j) else { break };
-        let inner = &rest[i + 1..j];
-        let feat = inner.trim_start().to_lowercase();
-        let featured = feat.starts_with("feat") || feat.starts_with("ft.") || feat.starts_with("ft ") || feat.starts_with("with ");
-        out.push_str(&rest[..i]);
-        if !is_noise(inner) && !featured {
-            out.push_str(&rest[i..=j]);
-        }
-        rest = &rest[j + 1..];
-    }
-    out.push_str(rest);
-    // "Song ft. Someone" / "Song feat. Someone" outside brackets.
-    let lower = out.to_lowercase();
-    for sep in [" ft. ", " feat. ", " ft ", " feat "] {
-        if let Some(i) = lower.find(sep) {
-            out.truncate(i);
-            break;
-        }
-    }
-    let mut words: Vec<&str> = out.split_whitespace().collect();
-    while words.last().is_some_and(|w| matches!(w.to_lowercase().as_str(), "hd" | "hq" | "4k" | "-" | "|")) {
-        words.pop();
-    }
-    words.join(" ")
-}
-
-/// An uploader name as the artist: "JenniferLopezVEVO" -> "JenniferLopez", "Band - Topic" -> "Band".
-fn clean_artist(artist: &str) -> String {
-    let first = artist.split([',', '&']).next().unwrap_or("").trim();
-    let first = first.strip_suffix(" - Topic").unwrap_or(first);
-    let first = first.strip_suffix("VEVO").unwrap_or(first);
-    first.trim().to_string()
 }
 
 /// What to search another service for: the song's title without upload noise, and its first

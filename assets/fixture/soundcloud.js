@@ -9,7 +9,7 @@
 (function () {
   'use strict';
   if (new URLSearchParams(location.search).get('svc') !== 'soundcloud') return;
-  const { wav, $ } = window.__fixtureTools;
+  const { wav, $, asked } = window.__fixtureTools;
   $('svc').textContent = 'SoundCloud stand-in';
   document.title = 'Duetport test fixture (soundcloud)';
 
@@ -168,7 +168,16 @@
   ])])]);
   const renderSearch = (q) => {
     results.replaceChildren();
-    if (q === 'nothing') { results.appendChild(el('div', 'searchList__empty', "Sorry we didn't find any results")); return; }
+    const wanted = asked(q);
+    if (q === 'nothing' || (wanted && wanted.none)) { results.appendChild(el('div', 'searchList__empty', "Sorry we didn't find any results")); return; }
+    if (wanted) {
+      const p = '/duetport/' + wanted.id;
+      songs.set(p, { title: wanted.title, n: 1, freq: 350 });
+      const row = soundItem('track', p, wanted.title, 1);
+      results.appendChild(el('ul', 'lazyLoadingList__list', null, [row]));
+      row.querySelector('.soundTitle__username').appendChild(el('span', 'soundTitle__usernameText', 'Test tones'));
+      return;
+    }
     const id = (r) => '/duetport/fx' + q.replace(/[^A-Za-z0-9]/g, '').toLowerCase().slice(0, 24) + r;
     const rows = [['one', 'song one', 1], ['plus', 'plus song', 2], ['two', 'song two', 3]].map(([r, name, n]) => { songs.set(id(r), { title: q + ' ' + name, n, freq: 330 + n * 20 }); return [id(r), q + ' ' + name, n, r === 'plus']; });
     liked.add(id('one')); // liked already
@@ -235,10 +244,11 @@
     framed = setTimeout(() => {
       const d = frame.contentDocument;
       if (/fxbroken/.test(path)) { d.body.replaceChildren(); return; }
-      const b = playButton(path); const real = d.createElement('button');
+      // "fxpaid" songs are for Go+ only: the button says Unavailable.
+      const b = playButton(path, /fxpaid/.test(path)); const real = d.createElement('button');
       real.path = path; real.setAttribute('aria-label', b.getAttribute('aria-label'));
       if (stale) real.setAttribute('aria-label', 'Pause');
-      else { real.addEventListener('click', () => b.click()); buttons.add(real); }
+      else if (!/fxpaid/.test(path)) { real.addEventListener('click', () => b.click()); buttons.add(real); }
       const tabs = ['likes', 'reposts'].map((x) => { const a = d.createElement('a'); a.href = 'https://soundcloud.com' + path + '/' + x; a.textContent = x; return a; });
       d.body.replaceChildren(real, ...tabs);
       drawButtons();

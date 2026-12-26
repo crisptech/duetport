@@ -223,6 +223,12 @@ kbd {
 .chip .s { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chip .disc { width: 14px; height: 14px; }
 
+/* "Play on another service" takes the record's place on the row under the pointer. */
+.chipbox { position: relative; min-width: 0; display: grid; }
+.chipbox .round.swap { position: absolute; right: 4px; top: 13px; opacity: 0; background: var(--raised); }
+.cell:is(:hover, :focus-within) .chipbox .round.swap { opacity: 1; }
+.cell:is(:hover, :focus-within) .chipbox .chip { padding-right: 82px; }
+
 /* Mixes: a card each, in rows like Jump back in; an open one is a list under its cover. */
 .mixcard {
   display: flex; align-items: center; gap: 2px; min-width: 0; height: 60px; padding-right: 8px; overflow: hidden;
@@ -630,7 +636,23 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
 .mode-txt { min-width: 0; max-width: 190px; display: flex; flex-direction: column; line-height: 1.25; }
 .mode-txt b { font-weight: 650; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mode-txt small { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.mode .pill { height: 34px; padding: 0 14px; font-size: 12.5px; }
+.mode .pill { flex: none; height: 34px; padding: 0 14px; font-size: 12.5px; white-space: nowrap; }
+/* What became of a song its own service could not play. */
+.mode.note { border-radius: 16px; }
+.mode.note .mode-txt { max-width: 250px; }
+.mode.note .mode-txt b { display: none; }
+.mode.note .mode-txt small { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; color: var(--text); }
+#play-on { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; }
+#play-on:hover { color: var(--text); }
+#sub:has(#play-on:not([hidden])) { display: flex; gap: 0.3em; }
+#sub-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#play-on { flex: none; display: inline-flex; align-items: center; }
+#play-on[hidden] { display: none; }
+#play-on svg { display: none; }
+.else-pick { --tone: var(--text); }
+.ep-on { display: flex; flex-wrap: wrap; gap: 8px; }
+.ep-on .disc { width: 16px; height: 16px; }
+.ep-on .pill { font-size: 13px; }
 /* The list of mixes: the like list's shape, without a service's color. */
 .mix-pick { --tone: var(--text); }
 .mix-pick .lp-row .cover { width: 44px; height: 44px; border-radius: 8px; }
@@ -669,6 +691,7 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
 .cell > .tile { width: calc(100% + 16px); }
 .cell > .rowheart { position: absolute; z-index: 1; }
 .cell .chip ~ .rowheart { right: 8px; top: 13px; background: var(--card-hi); }
+.cell .chipbox ~ .rowheart { right: 40px; top: 13px; background: var(--raised); }
 .cell .tile ~ .rowheart { right: 6px; top: 6px; background: rgba(12, 12, 16, 0.78); color: #fff; }
 .cell .rowheart:hover, .cell .rowheart:focus-visible { background: var(--raised); }
 .cell:is(:hover, :focus-within) .chip { padding-right: 46px; }
@@ -691,6 +714,9 @@ input[type="checkbox"]:checked::after { left: 20px; background: #101015; }
 .add:hover, .add:focus-visible { color: var(--text); background: var(--raised); }
 .add.done { color: var(--good); }
 li.can-add:hover .add { color: var(--muted); }
+.add.swap { width: 30px; opacity: 0; }
+.add.swap.paid, li.can-add:is(:hover, :focus-within) .add.swap { opacity: 1; }
+.add.swap.paid { color: var(--text); }
 
 /* ---- the queue panel: beside the page in wide windows, over it in narrow ones ---- */
 .queue {
@@ -773,6 +799,10 @@ body.q-beside #home, body.q-beside #settings, body.q-beside #placeholder { right
   .round.sm { width: 32px; height: 32px; }
   .mode { padding-left: 12px; gap: 8px; }
   .mode-txt { max-width: 92px; }
+  .mode.note .mode-txt { max-width: 128px; }
+  #play-on span { display: none; }
+  #play-on svg { display: block; }
+  .mode.note .mode-txt small { font-size: 11px; line-height: 1.15; }
   .mix-head { gap: 14px; }
   #mix-cover { width: 96px; height: 96px; }
   #mix-name { font-size: 24px; }

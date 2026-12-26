@@ -1,10 +1,12 @@
 //! Duetport's logic, kept free of Windows APIs so it runs under plain `cargo test`.
 
 pub mod browser_args;
+pub mod elsewhere;
 pub mod history;
 pub mod layout;
 pub mod likes;
 pub mod lyrics;
+pub mod matching;
 pub mod mixes;
 pub mod paths;
 pub mod policy;

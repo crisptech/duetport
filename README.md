@@ -26,6 +26,8 @@ copied: playback, ads and account limits are exactly what the services' own webs
 
 ![A mix called Road trip, holding songs from all three services, with Play, Shuffle, Add to queue and Add songs (shown with the built-in test pages)](docs/screenshots/mixes.png)
 
+![A SoundCloud song playing from Spotify because SoundCloud is switched off, with Undo in the dock (shown with the built-in test pages)](docs/screenshots/elsewhere.png)
+
 ![Liking a song from Home: its heart lists the top matches, two of them liked here, with a button for every service that is on (shown with the built-in test pages)](docs/screenshots/likes.png)
 
 ![The lyrics beside Spotify's page, with the line being sung lit (shown with the built-in test pages and made-up lyrics)](docs/screenshots/lyrics.png)
@@ -83,6 +85,14 @@ copied: playback, ads and account limits are exactly what the services' own webs
   **Add to a mix** and pick the page at the top of the list. Songs your account cannot play there
   are left out, and the mix says so. Export a mix to a file, or import one. Up to 100 mixes with 200
   songs each, kept only on this PC.
+- **Play it elsewhere.** When a song from your queue, a mix or Jump back in cannot play (its service
+  is off or did not load, it is for paid SoundCloud accounts only, or it does not start), Duetport
+  looks for it in your other services. A sure match (same title, artist and version, so never a
+  live take for a studio song) plays by itself, and the dock says where from, with **Undo**. If
+  songs only look alike, the queue goes on and **Pick a match** lists them. You can also choose
+  this yourself with the two arrows on a search result or a queue, mix or recent song, or with
+  the service's name next to the artist in the dock. It never looks during an ad. Turn the
+  automatic part off in Settings.
 - **Lyrics of the song playing**, beside the page, from the service that plays it. For Spotify
   songs the line being sung lights up and stays in view; scroll yourself and it stops following
   until you press **Follow the song**, and clicking a line jumps there. YouTube Music gives its
@@ -226,6 +236,8 @@ duetport [options]
   does not store or log what you search for.
 - The queue (`queue.json` in the same folder: each song's title, artist, artwork link and its own
   link in its service) stays on this PC. Clear empties it.
+- Looking a song up in another service (when it will not play in its own, or when you ask) sends
+  its title and artist to that service's own search, like a search you type.
 - Your mixes (`mixes.json` in the same folder: their names, and the same facts per song). Duetport
   sends them nowhere; a mix leaves this PC only if you export it and share the file yourself.
 - Lyrics are read from the playing service's own page, and only while the lyrics panel is open:

@@ -57,7 +57,7 @@
     let d = null;
     try { d = f && f.contentDocument; } catch (_) { d = null; }
     if (d && d.location.pathname === '/n' + link && d.querySelector('a[href*="' + CSS.escape(link) + '/"]')) {
-      const b = Array.from(d.querySelectorAll('button')).find((x) => /^(play|pause)\b/i.test(label(x)));
+      const b = Array.from(d.querySelectorAll('button')).find((x) => /^(play|pause|unavailable)\b/i.test(label(x)));
       if (b) return b;
     }
     const hero = document.querySelector('.fullHero, .listenHero');
@@ -168,6 +168,7 @@
       let pressed = 0;
       let waits = 0; // since when the button has said Pause
       let adOn = 0; // when a paused ad was set going
+      let shut = 0; // since when the track page has offered no Play
       const back = () => { if (moved && playSeq === me && location.pathname === link) history.back(); };
       playTimer = setInterval(() => {
         const waited = Date.now() - t0;
@@ -183,6 +184,13 @@
         if (near && !near.isConnected && !rowButton(link)) { near = null; moved = location.pathname !== link; if (moved) go(link); return; }
         if (!near && location.pathname !== link) return;
         const b = near ? (near.isConnected ? near : rowButton(link)) : pageButton(link);
+        // Go+ only: say so instead of waiting for a start that cannot come.
+        if (b && blocked(b) && b !== old && location.pathname === link) {
+          if (!shut) shut = Date.now();
+          if (Date.now() - shut > 1200) { clearInterval(playTimer); back(); if (self.cannotPlay) self.cannotPlay(link); }
+          return;
+        }
+        shut = 0;
         if (!b || b.disabled || blocked(b) || (b === old && waited < 1500)) return;
         if (/^pause/i.test(label(b))) {
           // The site is starting it already when its player bar says so too. It can sit silent for
@@ -233,7 +241,7 @@
         const s = song(row);
         if (s) {
           // A song this account cannot play is listed, but not offered to the queue.
-          items.push({ kind: 'song', title: s.title, subtitle: s.off ? 'SoundCloud Go+ only' + (s.artist ? ' · ' + s.artist : '') : s.artist, art: artOf(row), href: s.off ? null : s.href, page: s.href, a: s.a, row, play: s.off ? null : s.play });
+          items.push({ kind: 'song', title: s.title, subtitle: s.artist, paid: s.off, art: artOf(row), href: s.off ? null : s.href, page: s.href, a: s.a, row, play: s.off ? null : s.play });
         } else {
           const a = row.querySelector('a.soundTitle__title, .userItem__title a, a.userItem__coverArt');
           const href = a ? bare(a.getAttribute('href')) : '';
